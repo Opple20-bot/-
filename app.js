@@ -33,7 +33,7 @@ function mondayOf(s) { const d = toDate(s); const w = (d.getDay() + 6) % 7; retu
 
 /* ---------- 저장 ---------- */
 function blankState() {
-  return { version: 2, progress: {}, wrong: {}, sessions: {}, bookmarks: {}, log: {}, exams: [], settings: { fs: 'm', theme: 'auto' }, onboarded: false, lastBackup: null, created: todayStr() };
+  return { version: 2, progress: {}, wrong: {}, sessions: {}, bookmarks: {}, log: {}, exams: [], settings: { fs: 'm', theme: 'auto' }, onboarded: false, lastBackup: null, created: todayStr(), stamp: {} };
 }
 function upgrade(s) {
   const b = blankState();
@@ -48,9 +48,106 @@ function loadState() {
 }
 function saveState() {
   state.updated = new Date().toISOString();
-  try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) { toast('저장 공간이 부족합니다. 기록을 내보내 두세요.'); }
+  stampChanges();
+  persistLocal();
+  scheduleSync(1500);
 }
+function persistLocal() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) { if (!SYNC.col) toast('이 기기에 저장하지 못했습니다. 기록을 내보내 두세요.'); }
+}
+
+/* ---------- 기기 간 동기화(Claude 계정에 저장 · 폰과 PC가 같은 기록) ----------
+   블록마다 문서 1개(진도·오답·이어하기·북마크) + meta 문서 1개(공부 시간·실전 기록·설정).
+   각 문서에 마지막 변경 시각(at)을 두고, 더 최근 쪽을 택한다. 공부 시간·실전 기록은 합친다. */
+const SYNC = { col: null, last: {}, busy: false, timer: 0, metaAt: 0, status: 'local', savedAt: 0 };
+let PREV = null;
+const dkey = id => /^[A-Za-z0-9_.~:@+-]+$/.test(id) ? id : 'x' + [...id].map(c => c.codePointAt(0).toString(16)).join('-');
+function dkeyBack(k) { return k[0] === 'x' && k.includes('-') ? String.fromCodePoint(...k.slice(1).split('-').map(h => parseInt(h, 16))) : k; }
+function docsOf(s) {
+  const out = {};
+  const ids = new Set([...Object.keys(s.progress), ...Object.keys(s.wrong), ...Object.keys(s.sessions), ...Object.keys(s.bookmarks)]);
+  for (const id of ids) out[dkey(id)] = JSON.stringify({ p: s.progress[id] || null, w: s.wrong[id] || null, s: s.sessions[id] || null, b: !!s.bookmarks[id] });
+  out.meta = JSON.stringify({ log: s.log, exams: s.exams.slice(-300), settings: s.settings, onboarded: s.onboarded, lastBackup: s.lastBackup, created: s.created });
+  return out;
+}
+function stampChanges() {
+  const docs = docsOf(state); const now = Date.now();
+  if (PREV) for (const [id, j] of Object.entries(docs)) if (PREV[id] !== j) state.stamp[id] = now;
+  PREV = docs;
+  return docs;
+}
+function applyDoc(key, o, newer) {
+  const id = dkeyBack(key);
+  if (id === 'meta') {
+    for (const [d, v] of Object.entries(o.log || {})) { const c = logOf(d); c.sec = Math.max(c.sec || 0, v.sec || 0); c.n = Math.max(c.n || 0, v.n || 0); }
+    const seen = new Set(state.exams.map(e => e.at));
+    for (const e of o.exams || []) if (!seen.has(e.at)) state.exams.push(e);
+    state.exams.sort((a, b) => (a.at || 0) - (b.at || 0));
+    if (newer) { if (o.settings) state.settings = Object.assign({}, state.settings, o.settings); state.onboarded = !!o.onboarded || state.onboarded; if (o.lastBackup) state.lastBackup = o.lastBackup; if (o.created && o.created < state.created) state.created = o.created; }
+    return;
+  }
+  if (!newer) return;
+  const set = (k, v) => { if (v) state[k][id] = v; else delete state[k][id]; };
+  set('progress', o.p); set('wrong', o.w); set('sessions', o.s); set('bookmarks', o.b ? true : null);
+}
+function scheduleSync(ms) {
+  if (!SYNC.col) return;
+  clearTimeout(SYNC.timer); SYNC.timer = setTimeout(flushSync, ms);
+}
+async function flushSync(force) {
+  if (!SYNC.col) return;
+  if (SYNC.busy) return scheduleSync(1000);
+  SYNC.busy = true;
+  let wait = 0;
+  try {
+    const docs = docsOf(state);
+    for (const [id, j] of Object.entries(docs)) {
+      if (SYNC.last[id] === j) continue;
+      if (id === 'meta' && !force && Date.now() - SYNC.metaAt < 60000) { wait = 60000 - (Date.now() - SYNC.metaAt); continue; }
+      const at = Date.now();
+      await SYNC.col.doc(id).set({ j, at });
+      SYNC.last[id] = j; state.stamp[id] = at;
+      if (id === 'meta') SYNC.metaAt = at;
+    }
+    SYNC.status = 'ok'; SYNC.savedAt = Date.now();
+    persistLocal();
+  } catch (e) {
+    SYNC.status = 'err'; wait = 15000;
+  } finally { SYNC.busy = false; }
+  if (wait) scheduleSync(wait);
+  paintSync();
+}
+async function syncStart() {
+  if (!window.claude || typeof claude.use !== 'function') return;
+  try {
+    const [db, user] = await Promise.all([claude.use('db'), claude.use('user')]);
+    if (!db || !user) return;
+    const uid = await user.id(); if (!uid) return;
+    const col = db.collection('data/users/' + uid);
+    SYNC.status = 'loading'; paintSync();
+    let ready = false;
+    const slow = setTimeout(() => { if (!ready) { SYNC.status = 'slow'; paintSync(); } }, 10000);
+    col.onSnapshot(snap => {
+      let changed = false;
+      for (const d of snap.docs) {
+        const v = d.data(); if (!v || typeof v.j !== 'string') continue;
+        SYNC.last[d.id] = v.j;
+        const newer = (v.at || 0) > (state.stamp[d.id] || 0);
+        if (!newer && d.id !== 'meta') continue;
+        try { applyDoc(d.id, JSON.parse(v.j), newer); if (newer) state.stamp[d.id] = v.at; changed = true; } catch (e) {}
+      }
+      if (changed) { PREV = docsOf(state); persistLocal(); if (view.name === 'home') keepScroll(render); }
+      if (!snap.metadata.fromCache && !ready) { ready = true; clearTimeout(slow); SYNC.col = col; SYNC.status = 'ok'; flushSync(); }
+      paintSync();
+    }, () => { clearTimeout(slow); SYNC.status = 'err'; SYNC.col = null; paintSync(); });
+  } catch (e) { SYNC.status = 'err'; paintSync(); }
+}
+function syncText() {
+  return { local: '이 기기에만 저장', loading: '계정에서 기록을 불러오는 중…', slow: '계정 연결이 늦습니다 — 이 기기에 먼저 저장 중', ok: `계정에 자동 저장 · 폰·PC 같은 기록${SYNC.savedAt ? ' · ' + new Date(SYNC.savedAt).toTimeString().slice(0, 5) : ''}`, err: '계정 저장 실패 — 이 기기에 저장 중(연결되면 다시 시도)' }[SYNC.status];
+}
+function paintSync() { const el = document.getElementById('syncline'); if (el) { el.textContent = syncText(); el.className = 'syncline ' + SYNC.status; } }
 let state = loadState();
+if (!state.stamp) state.stamp = {};
 let DATA = null;
 const byId = {};
 const SEARCH = {}, SNIP = {};
@@ -207,7 +304,7 @@ function go(v) { view = v; render(); window.scrollTo(0, 0); }
 window.addEventListener('popstate', () => {
   if (view.name !== 'home') { leaveStudy(); view = { name: 'home', tab: homeTab }; render(); window.scrollTo(0, 0); }
 });
-function pushView(v) { history.pushState({ inner: 1 }, ''); go(v); }
+function pushView(v) { try { history.pushState({ inner: 1 }, ''); } catch (e) {} go(v); }
 function goHome() {
   if (history.state && history.state.inner) return history.back(); // popstate가 홈으로 돌려놓음
   leaveStudy(); view = { name: 'home', tab: homeTab }; render(); window.scrollTo(0, 0);
@@ -474,27 +571,31 @@ function renderBackup() {
   const lb = state.lastBackup ? fmt(state.lastBackup.slice(0, 10)) : '아직 없음';
   const n = Object.values(state.progress).filter(p => p.learnedOn).length;
   const stale = !state.lastBackup || diffDays(state.lastBackup.slice(0, 10), todayStr()) >= 7;
-  return `<div class="section-h">기록 백업 · 다른 기기와 잇기</div>
+  const cloud = SYNC.status !== 'local';
+  return `<div class="section-h">기록 저장 · 백업</div>
   <div class="card">
-    <p>공부 기록(${n}블록)은 이 기기에만 저장됩니다. 마지막 백업: <b class="${stale && n ? 'warn' : ''}">${lb}</b></p>
+    <p id="syncline" class="syncline ${SYNC.status}">${esc(syncText())}</p>
+    <p>${cloud ? `공부 기록(${n}블록)은 Claude 계정에 저장되어 휴대폰·PC 어디서 열어도 이어집니다. 백업 파일은 만일을 위한 보관용입니다.` : `공부 기록(${n}블록)은 이 기기에만 저장됩니다.`} 마지막 백업: <b class="${stale && n && !cloud ? 'warn' : ''}">${lb}</b></p>
     <button class="secondary" data-act="export">백업 파일 내보내기</button>
     <button class="secondary" data-act="import">백업 파일 가져오기</button>
     <input type="file" id="importFile" accept="application/json,.json" hidden>
-    <p class="small">폰 → 카카오톡 「나에게 보내기」·파일 앱 → PC·아이패드에서 가져오기. 가져오면 블록마다 더 최근에 공부한 쪽 기록으로 합칩니다.</p></div>
+    <p class="small">가져오면 블록마다 더 최근에 공부한 쪽 기록으로 합칩니다.</p></div>
   <div class="card"><h3>자료 기준</h3>
     <p class="small">${esc(DATA.source)}. 법령·수치는 통합본 문구를 그대로 옮겼고, 「확인 필요」 표시도 원문 그대로입니다. 이야기 해설은 공부 순서판의 「이해용 해설」 원문입니다.</p></div>
   <div class="card"><h3>처음부터 다시</h3><p class="small">모든 공부 기록을 지웁니다. 되돌릴 수 없습니다.</p>
-    <button class="secondary danger" data-act="reset">기록 모두 지우기</button></div>`;
+    <button class="secondary danger" data-act="reset">${resetArm ? '정말 지웁니다 — 한 번 더 누르세요' : '기록 모두 지우기'}</button></div>`;
 }
 async function doExport() {
   const name = `141회_암기기록_${todayStr().replace(/-/g, '')}.json`;
   const blob = new Blob([JSON.stringify({ app: 'pe141', exported: new Date().toISOString(), state }, null, 1)], { type: 'application/json' });
   const file = new File([blob], name, { type: 'application/json' });
   try {
-    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); }
+    const dl = window.claude && typeof claude.use === 'function' ? await claude.use('downloads') : null;
+    if (dl) await dl.save({ filename: name, data: await blob.text() });
+    else if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); }
     else { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
     state.lastBackup = new Date().toISOString(); saveState(); toast('백업 파일을 만들었습니다'); render();
-  } catch (e) { if (e.name !== 'AbortError') toast('내보내기 실패: ' + e.message); }
+  } catch (e) { if (e && e.name !== 'AbortError') toast('내보내기를 하지 않았습니다'); }
 }
 function mergeState(inc) {
   inc = upgrade(inc);
@@ -852,7 +953,7 @@ function renderDrill() {
 }
 
 /* ---------- 실전 답안 연습 ---------- */
-let timerId = null, wakeLock = null;
+let timerId = null, wakeLock = null, resetArm = false;
 function stopTimer() {
   if (timerId) { clearInterval(timerId); timerId = null; }
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
@@ -975,7 +1076,7 @@ app.addEventListener('click', e => {
       const recent = new Set(state.exams.slice(-5).map(x => x.id));
       const fresh = pool.filter(b => !recent.has(b.id)); if (fresh.length) pool = fresh;
       const b = pool[Math.floor(Math.random() * pool.length)];
-      if (view.name === 'exam') { view = { name: 'home', tab: homeTab }; history.replaceState({ inner: 1 }, ''); go({ name: 'exam', id: b.id, phase: 'write', limit: EXAM_MIN[b.kind] * 60, acc: 0, runAt: Date.now(), ol: {}, kw: {} }); }
+      if (view.name === 'exam') { view = { name: 'home', tab: homeTab }; try { history.replaceState({ inner: 1 }, ''); } catch (e) {} go({ name: 'exam', id: b.id, phase: 'write', limit: EXAM_MIN[b.kind] * 60, acc: 0, runAt: Date.now(), ol: {}, kw: {} }); }
       else startExam(b.id);
       break;
     }
@@ -990,7 +1091,11 @@ app.addEventListener('click', e => {
     case 'export': doExport(); break;
     case 'import': document.getElementById('importFile').click(); break;
     case 'reset':
-      if (confirm('모든 공부 기록을 지울까요? 되돌릴 수 없습니다.')) { const s = state.settings; state = blankState(); state.settings = s; state.onboarded = true; saveState(); render(); }
+      if (!resetArm) { resetArm = true; keepScroll(render); setTimeout(() => { resetArm = false; if (view.name === 'home' && view.tab === 'me') keepScroll(render); }, 5000); break; }
+      resetArm = false;
+      { const s = state.settings; const old = Object.keys(SYNC.last); state = blankState(); state.settings = s; state.onboarded = true;
+        if (SYNC.col) old.filter(id => id !== 'meta').forEach(id => { SYNC.col.doc(id).delete().catch(() => {}); delete SYNC.last[id]; });
+        PREV = null; saveState(); flushSync(true); toast('기록을 모두 지웠습니다'); keepScroll(render); }
       break;
   }
 });
@@ -1005,7 +1110,7 @@ app.addEventListener('change', async e => {
   } catch (err) { toast('가져오기 실패: ' + err.message); }
   e.target.value = '';
 });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { if (view.name === 'block' && !view.done) saveSession(); saveState(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { if (view.name === 'block' && !view.done) saveSession(); saveState(); flushSync(true); } });
 
 /* ---------- 시작 ---------- */
 (async function init() {
@@ -1025,7 +1130,9 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
     if (!SLOTS.length || SLOTS[SLOTS.length - 1].date !== d) SLOTS.push({ date: d, ids: [] });
     SLOTS[SLOTS.length - 1].ids.push(b.id);
   }
-  history.replaceState({}, '');
+  PREV = docsOf(state);
+  try { history.replaceState({}, ''); } catch (e) {}
   render();
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  syncStart();
+  if ('serviceWorker' in navigator && location.protocol !== 'file:' && !window.claude && !/claudeusercontent\.com$/.test(location.hostname)) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

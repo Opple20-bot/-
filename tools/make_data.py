@@ -49,7 +49,9 @@ for p in plan:
         elif inc and n['t']=='b': concl.append(dict(label=n['label'],text=n['text']))
     for n in b['body']:
         if n['t']=='fig':
-            shutil.copy(os.path.join(os.path.dirname(src),'img',n['img']),os.path.join(outdir,'img',n['img']))
+            safe=n['img'].replace('논','non')  # 웹 경로는 영문·숫자만
+            shutil.copy(os.path.join(os.path.dirname(src),'img',n['img']),os.path.join(outdir,'img',safe))
+            n['img']=safe
     e.update(trigger=b['trigger'],question=b['question'],basis=b['basis'],practical=b['practical'],parent=b['parent'],
              answerMeta=b['answerMeta'],outline=outline,keywords=kw,tips=tips,conclusion=concl,body=b['body'],
              story=dict(core=s['core'],analogy=s['analogy'],steps=s['steps'],quiz=s['quiz']))
