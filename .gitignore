@@ -1,0 +1,6 @@
+# 이슈노트 내용(저작물·개인 학습자료)은 공개 저장소에 올리지 않음 — tools/로 PDF에서 다시 생성
+data/blocks.json
+data/img/
+review/
+*.pdf
+__pycache__/
