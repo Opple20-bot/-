@@ -1,10 +1,11 @@
-/* 오프라인 캐시: 앱 껍데기 + 자료(blocks.json, 도식 그림) */
-const CACHE = 'pe141-v1';
+/* 오프라인 캐시: 앱 껍데기 + 자료(blocks.json, 도식 그림)
+   캐시에 있으면 바로 보여 주고(지하철·엘리베이터에서도 빠르게), 뒤에서 새 판을 받아 다음 실행 때 반영 */
+const CACHE = 'pe141-v2';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-180.png', 'data/blocks.json'];
 self.addEventListener('install', e => {
   e.waitUntil((async () => {
     const c = await caches.open(CACHE);
-    await c.addAll(SHELL);
+    await c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })));
     try {
       const data = await (await c.match('data/blocks.json')).json();
       const imgs = new Set();
@@ -23,16 +24,12 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
-  // 자료는 네트워크 우선(새 판 반영), 실패하면 캐시. 나머지는 캐시 우선.
-  const isData = req.url.includes('data/blocks.json') || req.mode === 'navigate';
+  const isImg = req.url.includes('/data/img/') || req.url.includes('/icons/');
   e.respondWith((async () => {
     const c = await caches.open(CACHE);
-    if (isData) {
-      try { const r = await fetch(req); if (r.ok) c.put(req, r.clone()); return r; }
-      catch (err) { return (await c.match(req, { ignoreSearch: true })) || (await c.match('index.html')); }
-    }
-    const hit = await c.match(req, { ignoreSearch: true });
-    if (hit) return hit;
-    const r = await fetch(req); if (r.ok) c.put(req, r.clone()); return r;
+    const hit = await c.match(req, { ignoreSearch: true }) || (req.mode === 'navigate' ? await c.match('index.html') : null);
+    const net = fetch(req).then(r => { if (r.ok) c.put(req, r.clone()); return r; }).catch(() => null);
+    if (hit) { if (!isImg) e.waitUntil(net); return hit; }
+    return (await net) || new Response('오프라인', { status: 503 });
   })());
 });

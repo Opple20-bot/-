@@ -6,6 +6,7 @@ const EXAM = '2027-01-30';
 const REST_UNTIL = '2027-01-18'; // 6주 2회전 시작일: 1·3·7일 복습을 모두 통과한 블록은 이날까지 쉼
 const INTERVALS = [1, 2, 4];     // 학습일 기준 1·3·7일 = 단계별 간격 1→2→4일
 const PASS = 0.8;                // 소제목·핵심어 각각 80% 이상이면 「맞음」
+const EXAM_MIN = { 논술: 25, 용어: 10 }; // 교시당 100분: 논술 4문 → 문항당 25분, 단답(용어) 10문 → 문항당 10분
 const WEEK_RANGES = [
   ['2026-12-14', '2026-12-20'], ['2026-12-21', '2026-12-27'], ['2026-12-28', '2027-01-03'],
   ['2027-01-04', '2027-01-10'], ['2027-01-11', '2027-01-17'], ['2027-01-18', '2027-01-24'], ['2027-01-25', '2027-01-30']];
@@ -13,8 +14,9 @@ const WEEK_NOTE = ['★★★ 13블록', '★★★ 7블록 + 복습', '★★�
 
 /* ---------- 날짜 ---------- */
 const pad = n => String(n).padStart(2, '0');
+const QS = new URLSearchParams(location.search);
 function todayStr() {
-  const q = new URLSearchParams(location.search).get('today');
+  const q = QS.get('today');
   if (q && /^\d{4}-\d{2}-\d{2}$/.test(q)) return q;
   const d = new Date();
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -24,61 +26,99 @@ function addDays(s, n) { const d = toDate(s); d.setDate(d.getDate() + n); return
 function diffDays(a, b) { return Math.round((toDate(b) - toDate(a)) / 86400000); }
 const WD = ['일', '월', '화', '수', '목', '금', '토'];
 function fmt(s) { const d = toDate(s); return `${d.getMonth() + 1}.${d.getDate()}.(${WD[d.getDay()]})`; }
+function fmtShort(s) { const d = toDate(s); return `${d.getMonth() + 1}.${d.getDate()}.`; }
+function mins(sec) { const m = Math.round((sec || 0) / 60); return m >= 60 ? `${Math.floor(m / 60)}시간 ${m % 60}분` : `${m}분`; }
+function clock(sec) { const s = Math.abs(Math.round(sec)); return `${sec < 0 ? '-' : ''}${pad(Math.floor(s / 60))}:${pad(s % 60)}`; }
+function mondayOf(s) { const d = toDate(s); const w = (d.getDay() + 6) % 7; return addDays(s, -w); }
 
 /* ---------- 저장 ---------- */
+function blankState() {
+  return { version: 2, progress: {}, wrong: {}, sessions: {}, bookmarks: {}, log: {}, exams: [], settings: { fs: 'm', theme: 'auto' }, onboarded: false, lastBackup: null, created: todayStr() };
+}
+function upgrade(s) {
+  const b = blankState();
+  for (const k of Object.keys(b)) if (s[k] === undefined) s[k] = b[k];
+  s.settings = Object.assign({}, b.settings, s.settings || {});
+  s.version = 2;
+  return s;
+}
 function loadState() {
-  try { const s = JSON.parse(localStorage.getItem(STORE_KEY)); if (s && s.progress) return s; } catch (e) {}
-  return { version: 1, progress: {}, lastBackup: null, created: todayStr() };
+  try { const s = JSON.parse(localStorage.getItem(STORE_KEY)); if (s && s.progress) return upgrade(s); } catch (e) {}
+  return blankState();
 }
 function saveState() {
   state.updated = new Date().toISOString();
-  localStorage.setItem(STORE_KEY, JSON.stringify(state));
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) { toast('저장 공간이 부족합니다. 기록을 내보내 두세요.'); }
 }
 let state = loadState();
 let DATA = null;
 const byId = {};
+const SEARCH = {}, SNIP = {};
 
 /* ---------- 텍스트 ---------- */
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-function rich(s) {
-  return esc(s).replace(/==(.+?)==/g, '<mark>$1</mark>').replace(/〔(.+?)〕/g, '<span class="itag">$1</span>');
-}
+function rich(s) { return esc(s).replace(/==(.+?)==/g, '<mark>$1</mark>').replace(/〔(.+?)〕/g, '<span class="itag">$1</span>'); }
 const plain = s => String(s ?? '').replace(/==/g, '').replace(/〔(.+?)〕/g, '$1');
+const stars = n => '★'.repeat(n);
+
+/* ---------- 아이콘(선 아이콘, 단색) ---------- */
+const ICON = {
+  today: '<path d="M4 6h16M4 12h16M4 18h10"/>',
+  list: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h8M8 17h5"/>',
+  wrong: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.5"/>',
+  exam: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M9 2h6"/>',
+  stats: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  mark: '<path d="M6 3h12v18l-6-4-6 4z"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  play: '<path d="M8 5l11 7-11 7z"/>',
+  pause: '<path d="M8 5v14M16 5v14"/>',
+};
+function icon(k, filled) { return `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true" ${filled ? 'fill="currentColor"' : 'fill="none"'} stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[k]}</svg>`; }
 
 /* ---------- 일정 ---------- */
 function prog(id) { return state.progress[id] || null; }
 function isLearned(id) { const p = prog(id); return !!(p && p.learnedOn); }
+let SLOTS = [];
 function nextNew(today) {
-  // 일정 순서에서 아직 안 한 블록이 있는 첫 날짜(오늘 이전) 묶음 → 오늘 새로 할 블록
-  const blocks = DATA.blocks;
-  const slots = [];
-  for (const b of blocks) {
-    const d = b.plan.date;
-    if (!slots.length || slots[slots.length - 1].date !== d) slots.push({ date: d, ids: [] });
-    slots[slots.length - 1].ids.push(b.id);
-  }
-  const open = slots.filter(s => s.ids.some(id => !isLearned(id)));
+  const open = SLOTS.filter(s => s.ids.some(id => !isLearned(id)));
   const due = open.filter(s => s.date <= today);
   const cur = due[0] || null;
-  const doneToday = blocks.filter(b => prog(b.id) && prog(b.id).learnedOn === today).map(b => b.id);
+  const doneToday = DATA.blocks.filter(b => prog(b.id) && prog(b.id).learnedOn === today).map(b => b.id);
   const ahead = !cur ? (open[0] || null) : null;
-  return { cur, lateBy: cur ? diffDays(cur.date, today) : 0, ahead, doneToday, backlogSlots: due.length };
+  return { cur, lateBy: cur ? diffDays(cur.date, today) : 0, ahead, doneToday };
 }
 function dueReviews(today) {
-  return DATA.blocks.filter(b => { const p = prog(b.id); return p && p.learnedOn && p.due && p.due <= today; })
+  return DATA.blocks.filter(b => { const p = prog(b.id); return p && p.learnedOn && p.due && p.due <= today && lastDate(p) !== today; })
     .sort((a, b) => (prog(a.id).due.localeCompare(prog(b.id).due)) || a.plan.seq - b.plan.seq);
 }
+function reviewedToday(today) {
+  return DATA.blocks.filter(b => { const p = prog(b.id); return p && p.history.some(h => h.date === today && h.mode === 'review'); });
+}
+const lastDate = p => (p && p.history && p.history.length ? p.history[p.history.length - 1].date : '');
 function weekIndex(today) {
   for (let i = 0; i < WEEK_RANGES.length; i++) if (today >= WEEK_RANGES[i][0] && today <= WEEK_RANGES[i][1]) return i;
   return today < WEEK_RANGES[0][0] ? 0 : WEEK_RANGES.length - 1;
 }
+function todayQueue(today) {
+  const nn = nextNew(today);
+  const rv = dueReviews(today);
+  const newIds = nn.cur ? nn.cur.ids.filter(id => !isLearned(id)) : [];
+  const rvFirst = rv.length && (nn.lateBy > 0 || !newIds.length); // 밀린 날은 복습 먼저(일정표 규칙 ①)
+  const q = rvFirst ? rv.map(b => b.id).concat(newIds) : newIds.concat(rv.map(b => b.id));
+  return { nn, rv, newIds, rvFirst, q };
+}
 function statusChip(b, today) {
   const p = prog(b.id);
-  if (b.pending) return '<span class="chip">준비 중</span>';
-  if (!p || !p.learnedOn) return b.plan.date < today ? '<span class="chip late">밀림</span>' : '<span class="chip">' + fmt(b.plan.date) + '</span>';
-  if (p.due && p.due <= today) return '<span class="chip due">복습</span>';
+  if (!p || !p.learnedOn) return b.plan.date < today ? '<span class="chip late">밀림</span>' : '<span class="chip">' + fmtShort(b.plan.date) + '</span>';
+  if (p.due && p.due <= today && lastDate(p) !== today) return '<span class="chip due">복습</span>';
   if (p.stage >= 3) return '<span class="chip done">1·3·7 끝</span>';
-  return `<span class="chip done">복습 ${fmt(p.due)}</span>`;
+  return `<span class="chip done">${fmtShort(p.due)} 복습</span>`;
+}
+function stageDots(b) {
+  const p = prog(b.id); const st = p && p.learnedOn ? p.stage + 1 : 0;
+  return `<span class="dots" aria-label="진도 ${st}/4">${[0, 1, 2, 3].map(i => `<i class="${i < st ? 'on' : ''}"></i>`).join('')}</span>`;
 }
 
 /* ---------- 채점 → 다음 복습일 ---------- */
@@ -106,117 +146,345 @@ function applyResult(b, mode, outline, kw) {
       msg = '80%에 못 미쳐 내일 다시 봅니다(간격 유지).';
     }
   } else {
-    msg = '복습일 전 추가 연습이라 일정은 그대로입니다.';
+    msg = '복습일 전 추가 연습이라 복습 일정은 그대로입니다. 틀린 것은 오답노트에 반영했습니다.';
   }
   p.history.push({ date: today, mode, outline, kw, pass });
+  const lg = logOf(today); lg.n = (lg.n || 0) + 1;
   saveState();
   return { pass, msg, due: p.due, stage: p.stage };
 }
 
+/* ---------- 오답노트 ---------- */
+function wrongOf(id) { return state.wrong[id] || (state.wrong[id] = { kw: {}, ol: {} }); }
+function noteKw(id, idx, v) {
+  const w = wrongOf(id);
+  if (v === 'ng') { const e = w.kw[idx] || { n: 0 }; e.n += 1; e.d = todayStr(); w.kw[idx] = e; }
+  else delete w.kw[idx];
+}
+function noteOl(id, idx, v) {
+  const w = wrongOf(id);
+  if (v === 'ng') w.ol[idx] = { d: todayStr() }; else delete w.ol[idx];
+}
+function wrongCounts() {
+  let kw = 0, ol = 0, blocks = 0;
+  for (const [id, w] of Object.entries(state.wrong)) {
+    if (!byId[id]) continue;
+    const a = Object.keys(w.kw).length, c = Object.keys(w.ol).length;
+    kw += a; ol += c; if (a || c) blocks++;
+  }
+  return { kw, ol, blocks };
+}
+
+/* ---------- 공부 시간 ---------- */
+function logOf(d) { return state.log[d] || (state.log[d] = { sec: 0, n: 0 }); }
+const STUDY_VIEWS = new Set(['block', 'exam', 'drill']);
+let tickSave = 0;
+setInterval(() => {
+  if (!DATA || document.visibilityState !== 'visible' || !STUDY_VIEWS.has(view.name)) return;
+  if (Date.now() - lastTouch > 5 * 60 * 1000) return; // 5분 넘게 손대지 않으면 세지 않음
+  logOf(todayStr()).sec += 5;
+  if (++tickSave % 6 === 0) saveState();
+}, 5000);
+let lastTouch = Date.now();
+['pointerdown', 'keydown', 'scroll'].forEach(ev => window.addEventListener(ev, () => { lastTouch = Date.now(); }, { passive: true }));
+
+/* ---------- 화면 설정 ---------- */
+function applySettings() {
+  const s = state.settings;
+  document.documentElement.dataset.fs = s.fs;
+  const dark = s.theme === 'dark' || (s.theme === 'auto' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = dark ? '#121417' : '#ffffff';
+}
+if (window.matchMedia) matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applySettings);
+
 /* ---------- 라우팅 ---------- */
 const app = document.getElementById('app');
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 let view = { name: 'home', tab: 'today' };
+let homeTab = 'today';
 function go(v) { view = v; render(); window.scrollTo(0, 0); }
-window.addEventListener('popstate', () => { if (view.name !== 'home') { view = { name: 'home', tab: view.homeTab || 'today' }; render(); } });
-function pushBlock(v) { history.pushState({}, ''); go(v); }
+window.addEventListener('popstate', () => {
+  if (view.name !== 'home') { leaveStudy(); view = { name: 'home', tab: homeTab }; render(); window.scrollTo(0, 0); }
+});
+function pushView(v) { history.pushState({ inner: 1 }, ''); go(v); }
+function goHome() {
+  if (history.state && history.state.inner) return history.back(); // popstate가 홈으로 돌려놓음
+  leaveStudy(); view = { name: 'home', tab: homeTab }; render(); window.scrollTo(0, 0);
+}
+function leaveStudy() {
+  if (view.name === 'block' && !view.done) saveSession();
+  stopTimer();
+  saveState();
+}
 
 function render() {
   if (!DATA) return;
-  if (view.name === 'home') return renderHome();
-  if (view.name === 'block') return renderBlock();
+  applySettings();
+  if (view.name === 'home') renderHome();
+  else if (view.name === 'block') renderBlock();
+  else if (view.name === 'exam') renderExam();
+  else if (view.name === 'drill') renderDrill();
+  const hd = app.querySelector('.top'); if (hd) document.documentElement.style.setProperty('--hh', hd.offsetHeight + 'px');
+  if (view.name === 'block' && view.tab === 'cloze' && !view.done) scrollToCur(false);
 }
 
-/* ---------- 홈 ---------- */
+/* ---------- 홈(하단 탭) ---------- */
+const NAV = [['today', '오늘', 'today'], ['all', '전체', 'list'], ['wrong', '오답노트', 'wrong'], ['exam', '실전', 'exam'], ['me', '기록', 'stats']];
 function renderHome() {
+  const tab = view.tab || 'today'; homeTab = tab;
   const today = todayStr();
   const dleft = diffDays(today, EXAM);
-  const learned = DATA.blocks.filter(b => isLearned(b.id)).length;
+  let body = '', title = '';
+  if (tab === 'today') { title = '오늘'; body = homeToday(today); }
+  else if (tab === 'all') { title = '전체 100블록'; body = homeAll(today); }
+  else if (tab === 'wrong') { title = '오답노트'; body = homeWrong(); }
+  else if (tab === 'exam') { title = '실전 답안 연습'; body = homeExam(); }
+  else { title = '기록 · 설정'; body = homeMe(today); }
+  const wc = wrongCounts().kw;
+  app.innerHTML = `
+  <header class="top"><div class="wrap"><h1>${title}</h1><span class="dday" title="시험 ${fmt(EXAM)}">D-${dleft}</span></div></header>
+  <main class="wrap pad-nav">${body}</main>
+  <nav class="bnav"><div class="wrap">${NAV.map(([k, t, ic]) => `<button data-hometab="${k}" class="${tab === k ? 'on' : ''}" aria-label="${t}">${icon(ic)}<span>${t}</span>${k === 'wrong' && wc ? `<em>${wc > 99 ? '99+' : wc}</em>` : ''}</button>`).join('')}</div></nav>`;
+  if (tab === 'all') {
+    const inp = document.getElementById('q');
+    if (inp) inp.addEventListener('input', e => { view.q = e.target.value; document.getElementById('allres').innerHTML = allResults(todayStr()); });
+  }
+}
+
+function homeToday(today) {
   const wi = weekIndex(today);
   const [ws, we] = WEEK_RANGES[wi];
   const weekBlocks = DATA.blocks.filter(b => b.plan.date >= ws && b.plan.date <= we);
   const weekDone = weekBlocks.filter(b => isLearned(b.id)).length;
-  const nn = nextNew(today);
-  const rv = dueReviews(today);
-  const tab = view.tab || 'today';
+  const { nn, rv, newIds, rvFirst, q } = todayQueue(today);
+  const doneT = nn.doneToday.length + reviewedToday(today).filter(b => prog(b.id).learnedOn !== today).length;
+  const totalT = doneT + q.length;
+  const lg = state.log[today] || { sec: 0 };
+  let h = '';
 
-  let first = null, firstLabel = '';
-  const newIds = nn.cur ? nn.cur.ids.filter(id => !isLearned(id)) : [];
-  // 일정이 밀린 날은 복습 먼저(일정표 규칙 ①), 아니면 새 블록 먼저
-  const rvFirst = rv.length && (nn.lateBy > 0 || !newIds.length);
-  if (rvFirst) { first = rv[0]; firstLabel = '복습'; }
-  else if (newIds.length) { first = byId[newIds[0]]; firstLabel = '새로 외우기'; }
+  h += `<section class="hero">
+    <div class="hero-top"><span>${fmt(today)} · ${wi + 1}주차</span><span>오늘 공부 ${mins(lg.sec)}</span></div>
+    <div class="hero-main"><b>${doneT}</b><span>/ ${totalT} 블록</span></div>
+    <div class="bar big"><i style="width:${totalT ? doneT / totalT * 100 : 100}%"></i></div>
+    <div class="hero-sub">${q.length ? `남은 블록 ${q.length}개 · 새로 ${newIds.length} · 복습 ${rv.length}` : '오늘 할 일을 모두 끝냈습니다'}</div>
+  </section>`;
 
-  let body = '';
-  if (tab === 'today') {
-    body += `<div class="hero"><div class="date">${fmt(today)} · ${wi + 1}주차 · 목표 ${WEEK_NOTE[wi]}</div></div>`;
-    if (first) {
-      body += `<button class="primary" data-open="${first.id}"><small>${firstLabel} · ${first.kind} ${first.points}점${rvFirst && nn.lateBy > 0 ? ' · 밀린 날은 복습 먼저' : ''}</small>${esc(first.id)} ${esc(first.title)} 시작</button>`;
-    } else {
-      body += `<div class="primary" style="background:var(--bg2);color:var(--ink)"><small>오늘</small>오늘 할 일을 다 했습니다</div>`;
-    }
-    body += `<div class="stats">
-        <div class="stat"><b>${rv.length + newIds.length}</b><span>오늘 남은 블록</span></div>
-        <div class="stat"><b>${learned}<small style="font-size:.8rem;color:var(--ink3)">/100</small></b><span>끝낸 블록</span><div class="bar"><i style="width:${learned}%"></i></div></div>
-        <div class="stat"><b>${weekDone}<small style="font-size:.8rem;color:var(--ink3)">/${weekBlocks.length}</small></b><span>이번 주 목표</span><div class="bar"><i style="width:${weekBlocks.length ? weekDone / weekBlocks.length * 100 : 0}%"></i></div></div>
-      </div>`;
-    body += `<div class="section-h">오늘 새로 외울 블록${nn.cur ? ` · 일정 ${fmt(nn.cur.date)}` : ''}</div>`;
-    if (nn.cur && nn.lateBy > 0) body += `<div class="note-line">일정보다 ${nn.lateBy}일 늦었습니다. 건너뛰지 않고 이 순서대로 이어 갑니다.</div>`;
-    if (nn.cur) {
-      body += '<div class="list">' + nn.cur.ids.map(id => itemRow(byId[id], today)).join('') + '</div>';
-    } else {
-      const doneT = nn.doneToday.map(id => itemRow(byId[id], today)).join('');
-      body += doneT ? `<div class="list">${doneT}</div>` : '';
-      body += `<div class="empty">오늘 새로 외울 블록은 없습니다${nn.ahead ? ' — 복습에 집중하는 날입니다' : ''}.</div>`;
-      if (nn.ahead) body += `<button class="secondary" data-open="${nn.ahead.ids.find(id => !isLearned(id))}">다음 블록 미리 하기 (${fmt(nn.ahead.date)} 예정분)</button>`;
-    }
-    body += `<div class="section-h">오늘 복습 · 1·3·7일 (${rv.length})</div>`;
-    body += rv.length ? '<div class="list">' + rv.map(b => itemRow(b, today, true)).join('') + '</div>' : '<div class="empty">오늘 복습할 블록이 없습니다.</div>';
-    body += `<p class="note-line" style="margin-top:18px">복습은 미루지 마세요. 일정이 밀리면 새 블록을 미루고 복습을 지킵니다(공부 일정표 규칙 ①).</p>`;
-  } else if (tab === 'all') {
-    const f = view.filter || 'all';
-    const list = DATA.blocks.filter(b => f === 'all' ? true : f === '3' ? b.stars === 3 : f === '2' ? b.stars === 2 : f === 'todo' ? !isLearned(b.id) : isLearned(b.id));
-    body += `<div class="filter">${[['all', '전체'], ['3', '★★★ 49'], ['2', '★★ 51'], ['todo', '안 한 것'], ['done', '한 것']].map(([k, t]) => `<button data-filter="${k}" class="${f === k ? 'on' : ''}">${t}</button>`).join('')}</div>`;
-    body += '<div class="list">' + list.map(b => itemRow(b, today)).join('') + '</div>';
-    body += '<p class="note-line">★★ 51블록의 날짜(1.11.~1.17.)는 일정표에 순서만 있어 하루 7~8블록으로 나눈 값입니다.</p>';
-  } else {
-    body += renderBackup();
+  // 이어서 하기
+  const resume = Object.entries(state.sessions).filter(([id, s]) => byId[id] && s.date === today && !s.finished).sort((a, b) => (b[1].at || 0) - (a[1].at || 0))[0];
+  const firstId = q.length ? q[0] : null;
+  if (resume && resume[0] !== firstId) {
+    const [rid, rs] = resume; const tabName = { story: '큰 맥락', outline: '소제목', cloze: '핵심어 빈칸', answer: '모범답안' }[rs.tab] || '';
+    const czp = rs.cz ? ` ${Object.keys(rs.cz.marks || {}).length}/${rs.cz.total}` : '';
+    h += `<button class="resume" data-open="${rid}"><small>이어서 하기</small><b>${esc(rid)} ${esc(byId[rid].title)}</b><span>${tabName}${rs.tab === 'cloze' ? czp : ''} 에서 멈춤</span></button>`;
   }
 
-  app.innerHTML = `
-  <header class="top"><div class="wrap"><h1>141회 암기</h1><span class="dday">D-${dleft}</span></div></header>
-  <main class="wrap pad-bottom">
-    <div class="tabs-home">
-      <button data-hometab="today" class="${tab === 'today' ? 'on' : ''}">오늘</button>
-      <button data-hometab="all" class="${tab === 'all' ? 'on' : ''}">전체 100</button>
-      <button data-hometab="backup" class="${tab === 'backup' ? 'on' : ''}">기록 백업</button>
-    </div>
-    ${body}
-  </main>`;
+  const first = q.length ? byId[q[0]] : null;
+  if (first) {
+    let lab = rv.some(b => b.id === first.id) ? `복습 · ${prog(first.id).stage + 1}번째` : '새로 외우기';
+    const rs = state.sessions[first.id];
+    if (rs && rs.date === today && !rs.finished && (rs.tab !== 'story' || rs.outlineDraft)) lab = '이어서 하기 · ' + lab;
+    h += `<button class="primary" data-open="${first.id}"><small>${lab} · ${first.kind} ${first.points}점${rvFirst && nn.lateBy > 0 ? ' · 밀린 날은 복습 먼저' : ''}</small><span>${esc(first.id)} ${esc(first.title)}</span><em>시작 ›</em></button>`;
+  } else if (nn.ahead) {
+    h += `<button class="primary alt" data-open="${nn.ahead.ids.find(id => !isLearned(id))}"><small>오늘 할 일 끝 · 여유가 있으면</small><span>다음 블록 미리 하기 (${fmt(nn.ahead.date)} 예정분)</span><em>›</em></button>`;
+  }
+  if (!state.onboarded) {
+    h += `<div class="card onboard"><h3>이렇게 씁니다</h3>
+      <ol><li><b>파란 버튼</b>을 누르면 오늘 할 블록이 열립니다.</li>
+      <li>블록마다 <b>① 큰 맥락 → ② 소제목 → ③ 핵심어 빈칸 → ④ 모범답안</b> 순서로 넘깁니다. 하단 버튼만 누르면 됩니다.</li>
+      <li>채점이 끝나면 <b>다음 복습일이 자동</b>으로 잡히고, 모른 핵심어는 <b>오답노트</b>에 모입니다.</li>
+      <li>중간에 나가도 <b>이어서 하기</b>로 그 자리부터 계속합니다.</li></ol>
+      <button class="secondary" data-act="onboarded">알겠습니다</button></div>`;
+  }
+
+  const wc = wrongCounts();
+  if (wc.kw) h += `<button class="secondary" data-act="drillAll">오답 핵심어 ${wc.kw}개 모아 풀기</button>`;
+
+  // 이번 주
+  const mon = mondayOf(today);
+  const days = [...Array(7)].map((_, i) => addDays(mon, i));
+  h += `<div class="section-h">이번 주 · 목표 ${esc(WEEK_NOTE[wi])} <span class="r">${weekDone}/${weekBlocks.length}</span></div>
+    <div class="week">${days.map(d => {
+      const plan = DATA.blocks.filter(b => b.plan.date === d);
+      const done = plan.filter(b => isLearned(b.id)).length;
+      const studied = (state.log[d] && (state.log[d].n || state.log[d].sec > 60));
+      const cls = plan.length && done === plan.length ? 'full' : done ? 'part' : studied ? 'part' : '';
+      return `<div class="wd ${d === today ? 'now' : ''} ${cls}"><span>${WD[toDate(d).getDay()]}</span><i>${plan.length ? done + '/' + plan.length : studied ? '✓' : '·'}</i></div>`;
+    }).join('')}</div>`;
+
+  if (rv.length) {
+    h += `<div class="section-h">오늘 복습 · 1·3·7일 <span class="r">${rv.length}</span></div>`;
+    h += '<div class="list">' + rv.map(b => itemRow(b, today, true)).join('') + '</div>';
+  }
+  h += `<div class="section-h">오늘 새로 외울 블록${nn.cur ? ` · 일정 ${fmt(nn.cur.date)}` : ''}</div>`;
+  if (nn.cur && nn.lateBy > 0) h += `<div class="note-line">일정보다 ${nn.lateBy}일 늦었습니다. 건너뛰지 않고 이 순서대로 이어 갑니다.</div>`;
+  if (nn.cur) h += '<div class="list">' + nn.cur.ids.map(id => itemRow(byId[id], today)).join('') + '</div>';
+  else h += '<div class="empty">오늘 새로 외울 블록은 없습니다.</div>';
+  const doneRows = nn.doneToday.filter(id => !(nn.cur && nn.cur.ids.includes(id)));
+  if (doneRows.length) h += `<div class="section-h">오늘 끝낸 블록</div><div class="list">${doneRows.map(id => itemRow(byId[id], today)).join('')}</div>`;
+  h += `<p class="note-line" style="margin-top:16px">일정이 밀리면 새 블록을 미루고 복습을 지킵니다(공부 일정표 규칙 ①).</p>`;
+  return h;
 }
 function itemRow(b, today, review) {
   const p = prog(b.id);
-  let sub = `${b.kind} ${b.points}점 · ${'★'.repeat(b.stars)}`;
-  if (review && p) sub += ` · ${p.stage + 1}번째 복습${p.due < today ? ` (${fmt(p.due)}부터 밀림)` : ''}`;
-  return `<button class="item" data-open="${b.id}"><span class="id">${esc(b.id)}</span><span class="t">${esc(b.title)}<small>${sub}</small></span>${statusChip(b, today)}</button>`;
+  let sub = `${b.kind} ${b.points}점 · ${stars(b.stars)}`;
+  if (review && p) sub += ` · ${p.stage + 1}번째 복습${p.due < today ? ` (${fmtShort(p.due)}부터 밀림)` : ''}`;
+  const bm = state.bookmarks[b.id] ? '<span class="bm">' + icon('mark', true) + '</span>' : '';
+  return `<button class="item" data-open="${b.id}"><span class="id">${esc(b.id)}</span><span class="t">${esc(b.title)}${bm}<small>${sub}</small></span><span class="rt">${statusChip(b, today)}${stageDots(b)}</span></button>`;
+}
+
+/* 전체 */
+const FILTERS = [['all', '전체'], ['3', '★★★'], ['2', '★★'], ['논술', '논술'], ['용어', '용어'], ['todo', '안 한 것'], ['ing', '복습 중'], ['weak', '약점'], ['bm', '북마크']];
+function homeAll(today) {
+  const f = view.filter || 'all';
+  return `<div class="searchbox">${icon('search')}<input id="q" type="search" placeholder="번호 · 제목 · 핵심어로 찾기 (예: 빈집, 130%)" value="${esc(view.q || '')}" autocomplete="off" enterkeyhint="search"></div>
+    <div class="filter">${FILTERS.map(([k, t]) => `<button data-filter="${k}" class="${f === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+    <div id="allres">${allResults(today)}</div>`;
+}
+function allResults(today) {
+  const f = view.filter || 'all';
+  const q = (view.q || '').trim().toLowerCase();
+  const weak = id => { const w = state.wrong[id]; const p = prog(id); return (w && (Object.keys(w.kw).length >= 3 || Object.keys(w.ol).length)) || (p && p.history.length && !p.history[p.history.length - 1].pass && p.history[p.history.length - 1].mode !== 'new'); };
+  let list = DATA.blocks.filter(b => {
+    if (f === '3' && b.stars !== 3) return false;
+    if (f === '2' && b.stars !== 2) return false;
+    if ((f === '논술' || f === '용어') && b.kind !== f) return false;
+    if (f === 'todo' && isLearned(b.id)) return false;
+    if (f === 'ing' && !(isLearned(b.id) && prog(b.id).stage < 3)) return false;
+    if (f === 'weak' && !weak(b.id)) return false;
+    if (f === 'bm' && !state.bookmarks[b.id]) return false;
+    if (q && !SEARCH[b.id].includes(q)) return false;
+    return true;
+  });
+  let h = `<div class="note-line">${list.length}개 블록</div>`;
+  if (q) {
+    h += '<div class="list">' + list.map(b => {
+      const s = SNIP[b.id].includes(q) ? SNIP[b.id] : SEARCH[b.id]; const i = s.indexOf(q);
+      const snip = i >= 0 ? s.slice(Math.max(0, i - 18), i + q.length + 30) : '';
+      return itemRow(b, today).replace('</small>', `</small><small class="snip">…${esc(snip).replace(esc(q), `<mark>${esc(q)}</mark>`)}…</small>`);
+    }).join('') + '</div>';
+    if (!list.length) h += '<div class="empty">찾는 낱말이 없습니다.</div>';
+    return h;
+  }
+  let curW = -1;
+  for (const b of list) {
+    const wi = weekIndex(b.plan.date);
+    if (wi !== curW) {
+      if (curW >= 0) h += '</div>';
+      curW = wi;
+      const wb = DATA.blocks.filter(x => weekIndex(x.plan.date) === wi);
+      h += `<div class="section-h">${wi + 1}주차 · ${fmtShort(WEEK_RANGES[wi][0])}~${fmtShort(WEEK_RANGES[wi][1])} <span class="r">${wb.filter(x => isLearned(x.id)).length}/${wb.length}</span></div><div class="list">`;
+    }
+    h += itemRow(b, today);
+  }
+  if (curW >= 0) h += '</div>';
+  if (!list.length) h += '<div class="empty">해당하는 블록이 없습니다.</div>';
+  h += '<p class="note-line">★★ 51블록의 날짜(1.11.~1.17.)는 일정표에 순서만 있어 하루 7~8블록으로 나눈 값입니다.</p>';
+  return h;
+}
+
+/* 오답노트 */
+function homeWrong() {
+  const wc = wrongCounts();
+  let h = `<div class="stats">
+    <div class="stat"><b>${wc.kw}</b><span>모른 핵심어</span></div>
+    <div class="stat"><b>${wc.ol}</b><span>놓친 소제목</span></div>
+    <div class="stat"><b>${wc.blocks}</b><span>블록</span></div></div>`;
+  if (!wc.kw && !wc.ol) return h + '<div class="empty">아직 오답이 없습니다. 핵심어 빈칸에서 「모름」, 소제목에서 「×」를 누른 것이 여기에 모입니다.</div>';
+  if (wc.kw) h += `<button class="primary" data-act="drillAll"><small>여러 블록의 모른 핵심어를 한 장씩</small><span>오답 핵심어 ${wc.kw}개 모아 풀기</span><em>›</em></button>
+    <p class="note-line">카드에서 「앎」을 누르면 오답노트에서 빠지고, 「모름」이면 남습니다. 복습 일정은 바꾸지 않습니다.</p>`;
+  const rows = Object.entries(state.wrong).filter(([id, w]) => byId[id] && (Object.keys(w.kw).length || Object.keys(w.ol).length))
+    .sort((a, b) => (Object.keys(b[1].kw).length + Object.keys(b[1].ol).length * 2) - (Object.keys(a[1].kw).length + Object.keys(a[1].ol).length * 2));
+  h += '<div class="section-h">블록별</div>';
+  for (const [id, w] of rows) {
+    const b = byId[id]; const cz = clozeOf(b);
+    const kws = Object.keys(w.kw).map(Number).sort((x, y) => x - y).map(i => cz.texts[i]).filter(Boolean);
+    const ols = Object.keys(w.ol).map(Number).sort((x, y) => x - y).map(i => b.outline[i] && b.outline[i].text).filter(Boolean);
+    h += `<div class="wcard">
+      <div class="wh"><button class="link" data-open="${id}"><b>${esc(id)}</b> ${esc(b.title)}</button>${Object.keys(w.kw).length ? `<button class="mini" data-drill="${id}">풀기 ${Object.keys(w.kw).length}</button>` : ''}</div>
+      ${ols.length ? `<div class="wl"><span class="wt">소제목</span>${ols.map(t => `<span class="tagx">${esc(t)}</span>`).join('')}</div>` : ''}
+      ${kws.length ? `<div class="wl"><span class="wt">핵심어</span>${kws.map(t => `<span class="tagx ng">${esc(t)}</span>`).join('')}</div>` : ''}
+    </div>`;
+  }
+  return h;
+}
+
+/* 실전 */
+function homeExam() {
+  const learned = DATA.blocks.filter(b => isLearned(b.id));
+  let h = `<div class="card"><h3>시험처럼 쓰고, 목차·핵심어로 자기 채점</h3>
+    <p>문제만 보고 <b>종이나 굿노트에 답안을 씁니다</b>. 시간은 문항당 논술 25분, 용어(단답) 10분(교시당 100분 기준)으로 잽니다. 다 쓰면 목차와 핵심어를 넣었는지 체크합니다.</p></div>
+    <div class="grid2">
+      <button class="tile" data-act="examRand" data-kind="논술"><b>논술 1문</b><span>25분 · ${learned.filter(b => b.kind === '논술').length ? '공부한 블록 중' : '전체 중'} 무작위</span></button>
+      <button class="tile" data-act="examRand" data-kind="용어"><b>용어 1문</b><span>10분 · ${learned.filter(b => b.kind === '용어').length ? '공부한 블록 중' : '전체 중'} 무작위</span></button>
+    </div>
+    <p class="note-line">특정 블록으로 연습하려면 블록 화면 위쪽의 「실전」을 누르세요.</p>`;
+  const ex = state.exams.slice().reverse().slice(0, 20);
+  h += '<div class="section-h">최근 연습</div>';
+  if (!ex.length) h += '<div class="empty">아직 기록이 없습니다.</div>';
+  else h += '<div class="list">' + ex.map(e => {
+    const b = byId[e.id]; if (!b) return '';
+    const pc = x => x.total ? Math.round(x.ok / x.total * 100) : 0;
+    return `<button class="item" data-exam="${e.id}"><span class="id">${esc(e.id)}</span><span class="t">${esc(b.title)}<small>${fmt(e.date)} · ${clock(e.sec)} 사용 · 목차 ${pc(e.outline)}% · 핵심어 ${pc(e.kw)}%</small></span></button>`;
+  }).join('') + '</div>';
+  return h;
+}
+
+/* 기록 · 설정 */
+function homeMe(today) {
+  const learned = DATA.blocks.filter(b => isLearned(b.id));
+  const passed = learned.filter(b => prog(b.id).stage >= 3).length;
+  const days = Object.entries(state.log).filter(([, v]) => v.sec >= 60 || v.n);
+  const totalSec = Object.values(state.log).reduce((a, v) => a + (v.sec || 0), 0);
+  const recent = DATA.blocks.flatMap(b => (prog(b.id) ? prog(b.id).history : []).map(x => x)).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 20);
+  const avg = k => recent.length ? Math.round(recent.reduce((a, x) => a + (x[k].total ? x[k].ok / x[k].total : 1), 0) / recent.length * 100) : null;
+  let h = `<div class="stats four">
+    <div class="stat"><b>${learned.length}<small>/100</small></b><span>공부한 블록</span><div class="bar"><i style="width:${learned.length}%"></i></div></div>
+    <div class="stat"><b>${passed}</b><span>1·3·7 통과</span></div>
+    <div class="stat"><b>${days.length}<small>일</small></b><span>공부한 날</span></div>
+    <div class="stat"><b>${mins(totalSec)}</b><span>앱 공부 시간</span></div></div>`;
+  if (recent.length) h += `<p class="note-line">최근 ${recent.length}회 평균 · 소제목 ${avg('outline')}% · 핵심어 ${avg('kw')}% (통과 기준 80%)</p>`;
+
+  // 4주 달력(공부 시간)
+  const start = addDays(mondayOf(today), -21);
+  const cells = [...Array(28)].map((_, i) => addDays(start, i));
+  const lvl = s => !s ? 0 : s < 300 ? 1 : s < 900 ? 2 : s < 1800 ? 3 : 4;
+  h += `<div class="section-h">최근 4주 공부 시간</div>
+    <div class="cal">${['월', '화', '수', '목', '금', '토', '일'].map(d => `<span class="ch">${d}</span>`).join('')}
+    ${cells.map(d => { const v = state.log[d] || {}; return `<span class="cc l${lvl(v.sec)} ${d === today ? 'now' : ''} ${d > today ? 'fut' : ''}" title="${fmt(d)} ${mins(v.sec)} · 블록 ${v.n || 0}개"><i>${toDate(d).getDate()}</i></span>`; }).join('')}</div>
+    <div class="legend"><span>없음</span><i class="cc l0"></i><i class="cc l1"></i><i class="cc l2"></i><i class="cc l3"></i><i class="cc l4"></i><span>30분 이상</span></div>`;
+
+  // 단계 분포
+  const dist = [['아직 안 함', 100 - learned.length], ['복습 1회째', learned.filter(b => prog(b.id).stage === 0).length], ['복습 2회째', learned.filter(b => prog(b.id).stage === 1).length], ['복습 3회째', learned.filter(b => prog(b.id).stage === 2).length], ['1·3·7 끝', passed]];
+  h += `<div class="section-h">블록 단계</div><div class="hbars">${dist.map(([t, n]) => `<div class="hb"><span>${t}</span><div class="bar"><i style="width:${n}%"></i></div><b>${n}</b></div>`).join('')}</div>`;
+
+  // 설정
+  const s = state.settings;
+  const seg = (key, opts) => `<div class="seg">${opts.map(([v, t]) => `<button data-set="${key}" data-v="${v}" class="${s[key] === v ? 'on' : ''}">${t}</button>`).join('')}</div>`;
+  h += `<div class="section-h">화면</div>
+    <div class="card"><div class="setrow"><span>글자 크기</span>${seg('fs', [['s', '작게'], ['m', '보통'], ['l', '크게'], ['xl', '아주 크게']])}</div>
+    <div class="setrow"><span>화면 밝기</span>${seg('theme', [['auto', '자동'], ['light', '밝게'], ['dark', '어둡게']])}</div>
+    <button class="secondary" data-act="showOnboard">사용법 다시 보기</button></div>`;
+  h += renderBackup();
+  return h;
 }
 
 /* ---------- 백업 ---------- */
 function renderBackup() {
   const lb = state.lastBackup ? fmt(state.lastBackup.slice(0, 10)) : '아직 없음';
   const n = Object.values(state.progress).filter(p => p.learnedOn).length;
-  return `
-  <div class="card"><h3>기록 내보내기</h3>
-    <p>이 기기에만 저장된 공부 기록(${n}블록)을 파일 하나로 저장합니다. 휴대폰을 바꾸거나 브라우저 기록을 지우기 전에 꼭 내보내 두세요.</p>
-    <p class="small">마지막 백업: ${lb}</p>
-    <button class="secondary" data-act="export">백업 파일 내보내기</button></div>
-  <div class="card"><h3>기록 가져오기 · 다른 기기와 잇기</h3>
-    <p>다른 기기에서 내보낸 파일을 고르면 블록마다 더 최근에 공부한 쪽 기록으로 합칩니다. 폰 → 카카오톡 「나에게 보내기」·파일 앱 → PC(또는 아이패드)에서 가져오기 순서로 쓰면 됩니다.</p>
+  const stale = !state.lastBackup || diffDays(state.lastBackup.slice(0, 10), todayStr()) >= 7;
+  return `<div class="section-h">기록 백업 · 다른 기기와 잇기</div>
+  <div class="card">
+    <p>공부 기록(${n}블록)은 이 기기에만 저장됩니다. 마지막 백업: <b class="${stale && n ? 'warn' : ''}">${lb}</b></p>
+    <button class="secondary" data-act="export">백업 파일 내보내기</button>
     <button class="secondary" data-act="import">백업 파일 가져오기</button>
-    <input type="file" id="importFile" accept="application/json,.json" hidden></div>
+    <input type="file" id="importFile" accept="application/json,.json" hidden>
+    <p class="small">폰 → 카카오톡 「나에게 보내기」·파일 앱 → PC·아이패드에서 가져오기. 가져오면 블록마다 더 최근에 공부한 쪽 기록으로 합칩니다.</p></div>
   <div class="card"><h3>자료 기준</h3>
-    <p class="small">${esc(DATA.source)}. 법령·수치는 통합본 문구를 그대로 옮겼고, 「확인 필요」 표시도 원문 그대로입니다.</p></div>
+    <p class="small">${esc(DATA.source)}. 법령·수치는 통합본 문구를 그대로 옮겼고, 「확인 필요」 표시도 원문 그대로입니다. 이야기 해설은 공부 순서판의 「이해용 해설」 원문입니다.</p></div>
   <div class="card"><h3>처음부터 다시</h3><p class="small">모든 공부 기록을 지웁니다. 되돌릴 수 없습니다.</p>
-    <button class="secondary" data-act="reset" style="color:var(--ng);border-color:#e3b6b2">기록 모두 지우기</button></div>`;
+    <button class="secondary danger" data-act="reset">기록 모두 지우기</button></div>`;
 }
 async function doExport() {
   const name = `141회_암기기록_${todayStr().replace(/-/g, '')}.json`;
@@ -229,74 +497,147 @@ async function doExport() {
   } catch (e) { if (e.name !== 'AbortError') toast('내보내기 실패: ' + e.message); }
 }
 function mergeState(inc) {
+  inc = upgrade(inc);
   let changed = 0;
   for (const [id, p] of Object.entries(inc.progress || {})) {
     const cur = state.progress[id];
-    const last = x => (x && x.history && x.history.length ? x.history[x.history.length - 1].date : '');
-    if (!cur || last(p) > last(cur) || (last(p) === last(cur) && (p.history || []).length > (cur.history || []).length)) { state.progress[id] = p; changed++; }
+    if (!cur || lastDate(p) > lastDate(cur) || (lastDate(p) === lastDate(cur) && (p.history || []).length > (cur.history || []).length)) {
+      state.progress[id] = p; if (inc.wrong[id]) state.wrong[id] = inc.wrong[id]; changed++;
+    }
   }
+  for (const [id, w] of Object.entries(inc.wrong)) if (!state.wrong[id]) state.wrong[id] = w;
+  for (const [d, v] of Object.entries(inc.log)) { const c = logOf(d); c.sec = Math.max(c.sec || 0, v.sec || 0); c.n = Math.max(c.n || 0, v.n || 0); }
+  Object.assign(state.bookmarks, inc.bookmarks);
+  const seen = new Set(state.exams.map(e => e.at));
+  for (const e of inc.exams) if (!seen.has(e.at)) state.exams.push(e);
+  state.exams.sort((a, b) => (a.at || 0) - (b.at || 0));
   saveState();
   return changed;
 }
 
+/* ---------- 빈칸 자료(블록별 한 번만 계산) ---------- */
+const CZ_CACHE = {};
+function clozeOf(b) {
+  if (CZ_CACHE[b.id]) return CZ_CACHE[b.id];
+  const items = []; const texts = []; const where = [];
+  let k = 0, h1 = '', h2 = '';
+  const seg = (t, ii) => {
+    const parts = [];
+    String(t).split(/(==.+?==)/).forEach(p => {
+      if (/^==.+==$/.test(p)) { parts.push({ blank: k, text: p.slice(2, -2) }); texts[k] = p.slice(2, -2); where[k] = ii; k++; }
+      else if (p) parts.push({ text: plain(p) });
+    });
+    return parts;
+  };
+  for (const n of b.body) {
+    if (n.t === 'h1') { h1 = n.text; h2 = ''; items.push({ t: 'h1', text: n.text }); continue; }
+    if (n.t === 'h2') { h2 = n.text; items.push({ t: 'h2', text: n.text }); continue; }
+    if ((n.t === 'b' || n.t === 'n') && /==/.test(n.text + n.label)) {
+      const ii = items.length; const it = { t: 'line', num: n.num || '', h1, h2 };
+      it.label = seg(n.label || '', ii); it.parts = seg(n.text, ii); items.push(it);
+    } else if (n.t === 'table' && n.rows.slice(1).some(r => r.some(c => /==/.test(c)))) {
+      const head = n.rows[0];
+      for (const r of n.rows.slice(1)) {
+        if (!r.some(c => /==/.test(c))) continue;
+        const ii = items.length; const it = { t: 'row', h1, h2 };
+        it.first = seg(r[0], ii); it.cells = r.slice(1).map((c, i) => ({ h: head[i + 1] || '', parts: seg(c, ii) })); items.push(it);
+      }
+    }
+  }
+  const out = []; const remap = {};
+  items.forEach((it, i) => {
+    if (it.t === 'h2' || it.t === 'h1') { const nx = items[i + 1]; if (it.t === 'h2' && !(nx && (nx.t === 'line' || nx.t === 'row'))) return; }
+    remap[i] = out.length; out.push(it);
+  });
+  return (CZ_CACHE[b.id] = { items: out, total: k, texts, where: where.map(i => remap[i]) });
+}
+
 /* ---------- 블록 화면 ---------- */
-const TABS = [['story', '큰 맥락', '이야기 해설'], ['outline', '소제목', '떠올리기'], ['cloze', '핵심어', '빈칸'], ['answer', '모범답안', '보기']];
-function openBlock(id) {
-  const b = byId[id];
+const TABS = [['story', '큰 맥락'], ['outline', '소제목'], ['cloze', '핵심어'], ['answer', '모범답안']];
+function openBlock(id, opts = {}) {
   const today = todayStr();
   const p = prog(id);
-  const mode = !p || !p.learnedOn ? 'new' : (p.due && p.due <= today ? 'review' : 'extra');
-  pushBlock({ name: 'block', id, mode, tab: mode === 'review' ? 'outline' : 'story', outlineDraft: '', outlineShown: false, outlineMarks: {}, cz: null, czOnlyWrong: false, done: null, homeTab: view.tab });
+  const mode = !p || !p.learnedOn ? 'new' : (p.due && p.due <= today && lastDate(p) !== today ? 'review' : 'extra');
+  const s = state.sessions[id];
+  const v = { name: 'block', id, mode, tab: mode === 'review' ? 'outline' : 'story', outlineDraft: '', outlineShown: false, outlineMarks: {}, cz: null, czOnlyWrong: false, done: null, ansMode: 'all', hint: false };
+  if (s && s.date === today && !s.finished && s.mode === mode && !opts.fresh) {
+    Object.assign(v, { tab: s.tab, outlineDraft: s.outlineDraft || '', outlineShown: !!s.outlineShown, outlineMarks: s.outlineMarks || {}, czOnlyWrong: !!s.czOnlyWrong });
+    if (s.cz) v.cz = { marks: s.cz.marks || {}, shown: {}, cur: s.cz.cur ?? 0, redo: s.cz.redo ? new Set(s.cz.redo) : null };
+    v.resumed = s.tab !== 'story' || !!s.outlineDraft;
+  }
+  if (opts.tab) v.tab = opts.tab;
+  pushView(v);
+  if (v.resumed) toast('멈췄던 곳부터 이어서 합니다');
+}
+function saveSession() {
+  if (view.name !== 'block') return;
+  const b = byId[view.id];
+  const cz = view.cz;
+  state.sessions[view.id] = {
+    date: todayStr(), at: Date.now(), mode: view.mode, tab: view.tab, finished: !!view.done,
+    outlineDraft: view.outlineDraft, outlineShown: view.outlineShown, outlineMarks: view.outlineMarks, czOnlyWrong: view.czOnlyWrong,
+    cz: cz ? { marks: cz.marks, cur: cz.cur, redo: cz.redo ? [...cz.redo] : null, total: clozeOf(b).total } : null,
+  };
+  // 오래된 이어하기 정리
+  for (const [id, s] of Object.entries(state.sessions)) if (s.date !== todayStr()) delete state.sessions[id];
 }
 function renderBlock() {
   const b = byId[view.id];
   const modeTxt = { new: '새로 외우기', review: '복습', extra: '추가 연습' }[view.mode];
   let content = '';
-  if (b.pending) content = `<div class="pending">이 블록 내용은 3단계(100블록 전체 반영)에서 들어갑니다. 지금은 샘플 N17 · N29만 담겨 있습니다.</div>`;
-  else if (view.done) content = renderResult(b);
+  if (view.done) content = renderResult(b);
   else if (view.tab === 'story') content = renderStory(b);
   else if (view.tab === 'outline') content = renderOutline(b);
   else if (view.tab === 'cloze') content = renderCloze(b);
   else content = renderAnswer(b);
-
-  const tabs = TABS.map(([k, a, c], i) => `<button data-tab="${k}" class="${view.tab === k && !view.done ? 'on' : ''}"><b>${i + 1} ${a}</b>${c}</button>`).join('');
+  const ti = TABS.findIndex(t => t[0] === view.tab);
+  const tabs = TABS.map(([k, a], i) => `<button data-tab="${k}" class="${view.tab === k && !view.done ? 'on' : ''} ${i < ti || view.done ? 'past' : ''}"><i>${i + 1}</i>${a}</button>`).join('');
+  const bm = !!state.bookmarks[b.id];
   app.innerHTML = `
-  <header class="top"><div class="wrap"><button class="iconbtn" data-act="home">‹ 오늘</button><h1>${esc(b.id)} · ${modeTxt}</h1><span class="small">${b.kind} ${b.points}점</span></div></header>
-  ${b.pending ? '' : `<nav class="steps"><div class="wrap">${tabs}</div></nav>`}
+  <header class="top"><div class="wrap"><button class="iconbtn" data-act="home" aria-label="뒤로">${icon('back')}</button>
+    <h1>${esc(b.id)}<small>${modeTxt} · ${b.kind} ${b.points}점</small></h1>
+    <button class="iconbtn txt" data-act="examThis">실전</button>
+    <button class="iconbtn ${bm ? 'on' : ''}" data-act="bookmark" aria-label="북마크">${icon('mark', bm)}</button></div>
+  ${view.done ? '' : `<nav class="steps"><div class="wrap">${tabs}</div></nav>`}</header>
   <main class="wrap pad-bottom">
-    <div class="bhead"><div class="meta">${'★'.repeat(b.stars)} · ${esc(b.trigger || '')}</div><h2>${esc(b.title)}</h2></div>
+    <div class="bhead"><div class="meta">${stars(b.stars)} · ${esc(b.trigger || '')}</div><h2>${esc(b.title)}</h2></div>
     ${content}
   </main>
-  ${b.pending ? '' : actionBar(b)}`;
+  ${actionBar(b)}`;
   if (view.tab === 'outline' && !view.outlineShown && !view.done) {
     const ta = document.getElementById('outlineInput');
     if (ta) ta.addEventListener('input', e => { view.outlineDraft = e.target.value; });
   }
-  if (view.tab === 'cloze' && !view.done) scrollToCur(false);
+  if (!view.done) saveSession();
 }
 function qbox(b, sub) {
   return `<div class="qbox"><div class="lab">문제</div><div class="q">${esc(b.question)}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
 }
+function hooksOf(b) { return b.story.steps.filter(s => s.hook).map(s => ({ part: s.part, hook: s.hook })); }
 function renderStory(b) {
   const s = b.story;
   const steps = s.steps.map((st, i) => `
-    <h3><span class="n">${'①②③④'[i]}</span>${esc(st.title)}<span class="part">${esc(st.part)}</span></h3>
+    <div class="sstep"><h3><span class="n">${'①②③④'[i]}</span>${esc(st.title)}<span class="part">${esc(st.part)}</span></h3>
     ${st.hook ? `<div class="hook">${esc(st.hook)}</div>` : ''}
-    ${st.lines.some(l => l.startsWith('·')) ? '<ul>' + st.lines.map(l => `<li>${esc(l)}</li>`).join('') + '</ul>' : st.lines.map(l => `<p>${esc(l)}</p>`).join('')}`).join('');
+    ${st.lines.some(l => l.startsWith('·')) ? '<ul>' + st.lines.map(l => `<li>${esc(l.replace(/^·\s*/, ''))}</li>`).join('') + '</ul>' : st.lines.map(l => `<p>${esc(l)}</p>`).join('')}</div>`).join('');
   return `<div class="story">
-    ${qbox(b, b.parent ? '상위 논술 ' + esc(b.parent) : '')}
-    <div class="core">${esc(s.core)}</div>
-    <h3>비유</h3><p>${esc(s.analogy)}</p>
+    ${qbox(b, [b.parent ? '상위 논술 ' + esc(b.parent) : '', b.basis ? '출제 근거 · ' + esc(b.basis) : ''].filter(Boolean).join('<br>'))}
+    <div class="core"><span>한 줄 핵심</span>${esc(s.core)}</div>
+    <div class="analogy"><span>비유</span>${esc(s.analogy)}</div>
     ${steps}
-    <h3>확인 질문</h3>
+    ${b.tips.length ? `<div class="note k-TIP"><span class="tg">TIP 헷갈림</span>${b.tips.map(esc).join('<br>')}</div>` : ''}
+    <h3 class="qh">확인 질문</h3>
     <button class="reveal" data-act="reveal"><div>${esc(s.quiz.q)}</div><div class="hint">눌러서 답 보기</div><div class="a">${esc(s.quiz.a)}</div></button>
     <p class="small">이해용 해설 — 답안 아님(공부 순서판 원문)</p></div>`;
 }
 function renderOutline(b) {
   if (!view.outlineShown) {
+    const hk = hooksOf(b);
     return `${qbox(b)}
-      <div class="guide">책을 덮었다고 생각하고, 문제만 보고 목차(소제목)를 적어 보세요. 몰라도 적습니다. 다 적으면 아래 「정답 대조」를 누르세요.</div>
-      <textarea id="outlineInput" placeholder="예) 1. 개요&#10;1) …&#10;2) …&#10;2. 주요내용&#10;…">${esc(view.outlineDraft)}</textarea>`;
+      <div class="guide">책을 덮었다고 생각하고, 문제만 보고 <b>목차(소제목)</b>를 적어 보세요. 몰라도 적습니다. 다 적으면 아래 「정답 대조」.</div>
+      <textarea id="outlineInput" placeholder="예) 1. 개요&#10;1) …&#10;2) …&#10;2. 주요내용&#10;…">${esc(view.outlineDraft)}</textarea>
+      ${hk.length ? (view.hint ? `<div class="hintbox"><span>외우는 고리</span>${hk.map(x => `<div><small>${esc(x.part)}</small> ${esc(x.hook.replace(/^외우는 고리\s*/, ''))}</div>`).join('')}</div>` : `<button class="textbtn" data-act="hint">막히면 힌트: 외우는 고리 보기</button>`) : ''}
+      ${b.answerMeta ? `<p class="small">분량 기준 · ${esc(b.answerMeta)}</p>` : ''}`;
   }
   const rows = b.outline.map((o, i) => {
     const m = view.outlineMarks[i];
@@ -304,9 +645,10 @@ function renderOutline(b) {
       <span class="mark"><button class="ok ${m === 'ok' ? 'on' : ''}" data-om="${i}" data-v="ok" aria-label="맞음">○</button><button class="ng ${m === 'ng' ? 'on' : ''}" data-om="${i}" data-v="ng" aria-label="틀림">×</button></span></div>`;
   }).join('');
   const marked = Object.keys(view.outlineMarks).length;
-  return `<div class="guide">소제목마다 ○(맞음) · ×(틀림)를 누르세요. 미리 ○가 된 것은 내가 쓴 글과 낱말이 겹친 항목이니 확인만 하면 됩니다. (${marked}/${b.outline.length})</div>
+  return `<div class="guide">소제목마다 ○(맞음) · ×(틀림). 미리 ○가 된 것은 내가 쓴 글과 낱말이 겹친 항목이니 확인만 하세요. <b>${marked}/${b.outline.length}</b></div>
+    ${view.outlineDraft.trim() ? `<details class="minebox"><summary>내가 적은 것 보기</summary><div class="mine">${esc(view.outlineDraft)}</div></details>` : ''}
     ${rows}
-    ${view.outlineDraft.trim() ? `<div class="small" style="margin-top:14px">내가 적은 것</div><div class="mine">${esc(view.outlineDraft)}</div>` : ''}`;
+    <button class="textbtn" data-act="olAll">남은 것 모두 ○</button>`;
 }
 function autoMarkOutline(b) {
   const mine = view.outlineDraft.replace(/\s+/g, '');
@@ -318,84 +660,46 @@ function autoMarkOutline(b) {
   });
 }
 
-/* 빈칸: 본문 순서대로 형광 구절을 빈칸으로 */
-function buildCloze(b) {
-  const items = []; // {sec, kind, html parts}
-  let k = 0;
-  const seg = (t) => {
-    const parts = [];
-    String(t).split(/(==.+?==)/).forEach(p => {
-      if (/^==.+==$/.test(p)) parts.push({ blank: k++, text: p.slice(2, -2) });
-      else if (p) parts.push({ text: plain(p) });
-    });
-    return parts;
-  };
-  let h1 = '', h2 = '';
-  for (const n of b.body) {
-    if (n.t === 'h1') { h1 = n.text; h2 = ''; items.push({ t: 'h1', text: n.text }); continue; }
-    if (n.t === 'h2') { h2 = n.text; items.push({ t: 'h2', text: n.text }); continue; }
-    if ((n.t === 'b' || n.t === 'n') && /==/.test(n.text + n.label)) {
-      items.push({ t: 'line', num: n.num || '', label: seg(n.label || ''), parts: seg(n.text) });
-    } else if (n.t === 'table' && n.rows.slice(1).some(r => r.some(c => /==/.test(c)))) {
-      const head = n.rows[0];
-      for (const r of n.rows.slice(1)) {
-        if (!r.some(c => /==/.test(c))) continue;
-        items.push({ t: 'row', head: r[0], cells: r.slice(1).map((c, i) => ({ h: head[i + 1] || '', parts: seg(c) })), first: seg(r[0]) });
-      }
-    }
-  }
-  // 빈칸이 없는 소제목(2단계 제목)은 생략
-  const out = items.filter((it, i) => {
-    if (it.t !== 'h2') return true;
-    const nx = items.slice(i + 1).find(x => x.t !== 'h2' || true);
-    return nx && (nx.t === 'line' || nx.t === 'row');
-  });
-  return { items: out, total: k };
-}
+/* 빈칸 */
 function czState(b) {
-  if (!view.cz) {
-    const built = buildCloze(b);
-    view.cz = { built, marks: {}, shown: {}, cur: 0 };
-  }
+  if (!view.cz) view.cz = { marks: {}, shown: {}, cur: 0, redo: null };
+  if (!view.cz.shown) view.cz.shown = {};
   return view.cz;
 }
 function blankHtml(p, cz) {
   const st = cz.marks[p.blank] || (cz.shown[p.blank] ? 'shown' : '');
-  const hidden = !st;
-  const txt = esc(p.text);
   const cls = `blank ${st} ${cz.cur === p.blank ? 'cur' : ''}`;
-  return `<span role="button" tabindex="0" class="${cls}" data-blank="${p.blank}" aria-label="${hidden ? '빈칸' : txt}">${txt}</span>`;
+  return `<span role="button" tabindex="0" class="${cls}" data-blank="${p.blank}" aria-label="${st ? esc(p.text) : '빈칸'}">${esc(p.text)}</span>`;
 }
 function partsHtml(parts, cz) { return parts.map(p => p.blank !== undefined ? blankHtml(p, cz) : esc(p.text)).join(''); }
 function renderCloze(b) {
-  const cz = czState(b);
-  const total = cz.built.total;
+  const cz = czState(b); const built = clozeOf(b);
+  const total = built.total;
   if (!total) return '<div class="pending">이 블록에는 형광 핵심어가 없습니다.</div>';
   const ok = Object.values(cz.marks).filter(v => v === 'ok').length;
   const ng = Object.values(cz.marks).filter(v => v === 'ng').length;
   const only = view.czOnlyWrong;
-  const hasNg = (parts) => parts.some(p => p.blank !== undefined && (cz.marks[p.blank] === 'ng' || (only && cz.redo && cz.redo.has(p.blank))));
-  let html = `<div class="guide">빈칸에 들어갈 핵심어(형광)를 떠올린 뒤 아래 「정답 보기」 → 알았으면 <b style="color:var(--ok)">앎</b>, 몰랐으면 <b style="color:var(--ng)">모름</b>. 빈칸을 직접 눌러 골라도 됩니다.</div>
-    <div class="cz-count">앎 <b class="ok">${ok}</b> · 모름 <b class="ng">${ng}</b> · 남음 ${total - ok - ng} / ${total}${only ? ' · 틀린 것만 다시 보는 중' : ''}</div>`;
-  for (const it of cz.built.items) {
+  const hasNg = parts => parts.some(p => p.blank !== undefined && (cz.marks[p.blank] === 'ng' || (only && cz.redo && cz.redo.has(p.blank))));
+  let html = `<div class="czbar"><div class="cz-count">앎 <b class="ok">${ok}</b> · 모름 <b class="ng">${ng}</b> · 남음 ${total - ok - ng} / ${total}${only ? ' · 틀린 것만' : ''}</div>
+    <div class="bar split"><i class="ok" style="width:${ok / total * 100}%"></i><i class="ng" style="width:${ng / total * 100}%"></i></div></div>
+    ${ok + ng ? '' : `<div class="guide">파란 테두리 빈칸의 핵심어를 떠올린 뒤 「정답 보기」 → <b style="color:var(--ok)">앎</b> / <b style="color:var(--ng)">모름</b>. 빈칸을 직접 눌러도 됩니다(채점한 빈칸을 다시 누르면 바뀜).</div>`}`;
+  for (const it of built.items) {
     if (it.t === 'h1') { html += `<div class="cz-sec">${esc(it.text)}</div>`; continue; }
     if (it.t === 'h2') { html += `<div class="cz-sec l2">${esc(it.text)}</div>`; continue; }
     if (it.t === 'line') {
-      const all = it.label.concat(it.parts);
-      const dim = only && !hasNg(all);
+      const dim = only && !hasNg(it.label.concat(it.parts));
       const lab = it.label.length ? `<span class="lab">${it.num ? it.num + ' ' : ''}${partsHtml(it.label, cz)}</span>` : (it.num ? `<span class="lab">${it.num}</span>` : '');
       html += `<div class="cz-line ${dim ? 'dim' : ''}">${lab}${partsHtml(it.parts, cz)}</div>`;
     } else if (it.t === 'row') {
-      const all = it.first.concat(...it.cells.map(c => c.parts));
-      const dim = only && !hasNg(all);
+      const dim = only && !hasNg(it.first.concat(...it.cells.map(c => c.parts)));
       html += `<div class="cz-row ${dim ? 'dim' : ''}"><div class="rh">${partsHtml(it.first, cz)}</div>${it.cells.map(c => `<span class="cell"><span class="ch">${esc(c.h)}</span> ${partsHtml(c.parts, cz)}</span>`).join('')}</div>`;
     }
   }
   return html;
 }
 function czOrder() {
-  const cz = view.cz; const arr = [];
-  for (let i = 0; i < cz.built.total; i++) {
+  const cz = view.cz; const arr = []; const total = clozeOf(byId[view.id]).total;
+  for (let i = 0; i < total; i++) {
     if (view.czOnlyWrong) { if (cz.redo && cz.redo.has(i) && !cz.marks[i]) arr.push(i); }
     else if (!cz.marks[i]) arr.push(i);
   }
@@ -410,31 +714,44 @@ function scrollToCur(smooth) {
   const el = document.querySelector('.blank.cur');
   if (!el) return;
   const r = el.getBoundingClientRect();
-  if (r.top < 120 || r.bottom > window.innerHeight - 110) window.scrollTo({ top: window.scrollY + r.top - window.innerHeight * 0.35, behavior: smooth ? 'smooth' : 'auto' });
+  if (r.top < 170 || r.bottom > window.innerHeight - 120) window.scrollTo({ top: window.scrollY + r.top - window.innerHeight * 0.38, behavior: smooth ? 'smooth' : 'auto' });
 }
 
-function renderAnswer(b) {
-  let h = qbox(b, b.practical ? '실전형 ' + esc(b.practical) : '');
-  if (b.answerMeta) h += `<div class="answermeta">${esc(b.answerMeta)}</div>`;
-  h += '<div class="ans">';
+/* 모범답안 */
+function answerHtml(b, mode) {
+  let h = '<div class="ans' + (mode === 'hl' ? ' hlonly' : '') + '">'; let sec = 0;
   for (const n of b.body) {
-    if (n.t === 'h1') h += `<h3 class="h1">${esc(n.text)}</h3>`;
+    const has = /==/.test((n.text || '') + (n.label || '') + (n.rows ? n.rows.flat().join('') : ''));
+    const k = has ? ' has' : '';
+    if (n.t === 'h1') h += `<h3 class="h1" id="sec${sec++}">${esc(n.text)}</h3>`;
     else if (n.t === 'h2') h += `<h4 class="h2">${esc(n.text)}</h4>`;
-    else if (n.t === 'b') h += `<div class="b">${n.label ? `<span class="lab">${rich(n.label)}</span>` : ''}${rich(n.text)}</div>`;
-    else if (n.t === 'n') h += `<div class="n"><span class="lab">${n.num} ${rich(n.label)}</span>${rich(n.text)}</div>`;
-    else if (n.t === 'note') h += `<div class="note k-${n.kind}"><span class="tg">${esc(n.tag)}</span>${n.sub ? `<span class="itag">${esc(n.sub)}</span>` : ''}${rich(n.text)}</div>`;
-    else if (n.t === 'table') h += `<div class="tbl"><table><thead><tr>${n.rows[0].map(c => `<th>${rich(c)}</th>`).join('')}</tr></thead><tbody>${n.rows.slice(1).map(r => `<tr>${r.map(c => `<td>${rich(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
-    else if (n.t === 'fig') h += `<div class="fig" data-act="zoom"><img src="data/img/${esc(n.img)}" alt="${esc((n.caption || '도식') + ': ' + n.text.map(plain).join(' / '))}" loading="lazy"><div class="zoom">눌러서 크게 보기</div></div>`;
+    else if (n.t === 'b') h += `<div class="b${k}">${n.label ? `<span class="lab">${rich(n.label)}</span>` : ''}${rich(n.text)}</div>`;
+    else if (n.t === 'n') h += `<div class="n${k}"><span class="lab">${n.num} ${rich(n.label)}</span>${rich(n.text)}</div>`;
+    else if (n.t === 'note') h += `<div class="note k-${n.kind}${n.kind === 'TIP' ? ' has' : ''}"><span class="tg">${esc(n.tag)}</span>${n.sub ? `<span class="itag">${esc(n.sub)}</span>` : ''}${rich(n.text)}</div>`;
+    else if (n.t === 'table') h += `<div class="tbl${k}"><table><thead><tr>${n.rows[0].map(c => `<th>${rich(c)}</th>`).join('')}</tr></thead><tbody>${n.rows.slice(1).map(r => `<tr>${r.map(c => `<td>${rich(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+    else if (n.t === 'fig') h += `<div class="fig has" data-act="zoom"><img src="data/img/${esc(n.img)}" alt="${esc((n.caption || '도식') + ': ' + n.text.map(plain).join(' / '))}" loading="lazy"><div class="zoom">눌러서 크게 보기</div></div>`;
   }
-  h += '</div><p class="small">형광 = 득점 핵심어(파란 바탕). 답안지에는 본문 줄만 씁니다 — 참고 · 풀이 · TIP 줄은 이해용.</p>';
+  return h + '</div>';
+}
+function renderAnswer(b) {
+  const h1s = b.body.filter(n => n.t === 'h1').map(n => n.text);
+  const m = view.ansMode || 'all';
+  let h = qbox(b, b.practical ? '실전형 · ' + esc(b.practical) : '');
+  h += `<div class="anstool"><div class="seg">${[['all', '전체'], ['hl', '형광 줄만']].map(([k, t]) => `<button data-ans="${k}" class="${m === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+    <div class="jump">${h1s.map((t, i) => `<button data-jump="${i}">${esc(t.replace(/^\d+\.\s*/, ''))}</button>`).join('')}</div></div>`;
+  if (b.answerMeta) h += `<div class="answermeta">${esc(b.answerMeta)}</div>`;
+  h += answerHtml(b, m);
+  h += '<p class="small">형광 = 득점 핵심어(파란 바탕). 답안지에는 본문 줄만 씁니다 — 참고 · 풀이 · TIP 줄은 이해용.</p>';
   return h;
 }
 
 /* ---------- 하단 버튼 ---------- */
 function actionBar(b) {
   let btns = '';
-  if (view.done) btns = `<button class="go" data-act="home">오늘 화면으로</button>`;
-  else if (view.tab === 'story') btns = `<button class="go" data-tab="outline">다음: 소제목 떠올리기 →</button>`;
+  if (view.done) {
+    const nx = nextInQueue(b.id);
+    btns = nx ? `<button class="ghost" data-act="home">오늘 화면</button><button class="go" data-act="openNext" data-id="${nx}">다음 블록 ${esc(nx)} →</button>` : `<button class="go" data-act="home">오늘 화면으로</button>`;
+  } else if (view.tab === 'story') btns = `<button class="go" data-tab="outline">다음: 소제목 떠올리기 →</button>`;
   else if (view.tab === 'outline') {
     if (!view.outlineShown) btns = `<button class="go" data-act="showOutline">정답 대조</button>`;
     else btns = `<button class="ghost" data-act="retryOutline">다시 쓰기</button><button class="go" data-tab="cloze">다음: 핵심어 빈칸 →</button>`;
@@ -443,10 +760,10 @@ function actionBar(b) {
     const shown = cz.cur >= 0 && cz.shown[cz.cur] && !cz.marks[cz.cur];
     const left = czOrder().length;
     const ng = Object.values(cz.marks).filter(v => v === 'ng').length;
-    if (cz.built.total === 0) btns = `<button class="go" data-tab="answer">다음: 모범답안 →</button>`;
+    if (clozeOf(b).total === 0) btns = `<button class="go" data-tab="answer">다음: 모범답안 →</button>`;
     else if (left && cz.cur >= 0) {
       btns = shown ? `<button class="ngb" data-czv="ng">모름</button><button class="okb" data-czv="ok">앎</button>`
-                   : `<button class="go" data-act="czShow">정답 보기</button>`;
+                   : `<button class="go" data-act="czShow">정답 보기 <small>${left}개 남음</small></button>`;
     } else {
       btns = (ng ? `<button class="ghost" data-act="czWrong">틀린 것만 다시 (${ng})</button>` : '') + `<button class="go" data-tab="answer">다음: 모범답안 →</button>`;
     }
@@ -455,74 +772,225 @@ function actionBar(b) {
   }
   return `<div class="actionbar"><div class="wrap">${btns}</div></div>`;
 }
+function nextInQueue(curId) {
+  const { q } = todayQueue(todayStr());
+  return q.find(id => id !== curId) || null;
+}
 
 function renderResult(b) {
   const r = view.done;
-  const pct = x => x.total ? Math.round(x.ok / x.total * 100) + '%' : '—';
+  const pct = x => x.total ? Math.round(x.ok / x.total * 100) : 100;
+  const big = r.mode === 'new' ? '오늘 처음 공부 끝' : r.mode === 'extra' ? '추가 연습 끝' : r.res.pass ? '통과' : '내일 다시';
+  const cz = clozeOf(b);
+  const wrongKw = Object.entries(view.cz ? view.cz.marks : {}).filter(([, v]) => v !== 'ok').map(([i]) => cz.texts[i]);
+  const unmarked = cz.total - Object.keys(view.cz ? view.cz.marks : {}).length;
+  const wrongOl = b.outline.filter((o, i) => view.outlineMarks[i] !== 'ok').map(o => o.text);
+  const ring = (lab, x) => `<div class="ring"><svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15.5" class="bg"/><circle cx="18" cy="18" r="15.5" class="fg ${pct(x) >= 80 ? 'pass' : ''}" stroke-dasharray="${pct(x) * 0.974} 100"/></svg><b>${pct(x)}%</b><span>${lab} ${x.ok}/${x.total}</span></div>`;
   return `<div class="result">
-    <div class="big">${r.mode === 'new' ? '오늘 처음 공부 끝' : r.res.pass ? '맞음' : '다시 보기'}</div>
-    <div class="row"><span>소제목</span><b>${r.outline.ok}/${r.outline.total} (${pct(r.outline)})</b></div>
-    <div class="row"><span>핵심어</span><b>${r.kw.ok}/${r.kw.total} (${pct(r.kw)})</b></div>
-    <p class="small">기준: 소제목 · 핵심어 모두 80% 이상이면 「맞음」. 판정하지 않은 빈칸 · 소제목은 틀린 것으로 셉니다.</p>
-    <div class="next">다음 복습: <b>${r.res.due ? fmt(r.res.due) : '—'}</b></div>
-    <p>${esc(r.res.msg)}</p></div>
-    ${b.tips.length ? `<div class="note k-TIP" style="margin-left:0"><span class="tg">TIP 헷갈림</span>${b.tips.map(esc).join('<br>')}</div>` : ''}`;
+    <div class="big">${big}</div>
+    <div class="rings">${ring('소제목', r.outline)}${ring('핵심어', r.kw)}</div>
+    <div class="next">다음 복습 <b>${r.res.due ? fmt(r.res.due) : '—'}</b></div>
+    <p>${esc(r.res.msg)}</p>
+    <p class="small">기준: 소제목 · 핵심어 모두 80% 이상이면 통과. 판정하지 않은 빈칸 · 소제목은 틀린 것으로 셉니다${unmarked > 0 ? `(판정 안 한 빈칸 ${unmarked}개)` : ''}.</p></div>
+    ${wrongOl.length ? `<div class="section-h">놓친 소제목 ${wrongOl.length}</div><div class="wl">${wrongOl.map(t => `<span class="tagx">${esc(t)}</span>`).join('')}</div>` : ''}
+    ${wrongKw.length ? `<div class="section-h">모른 핵심어 ${wrongKw.length} — 오답노트에 저장</div><div class="wl">${wrongKw.slice(0, 60).map(t => `<span class="tagx ng">${esc(t)}</span>`).join('')}</div>` : ''}
+    ${b.tips.length ? `<div class="note k-TIP" style="margin:14px 0 0"><span class="tg">TIP 헷갈림</span>${b.tips.map(esc).join('<br>')}</div>` : ''}`;
 }
-
 function finish(b) {
   const total = b.outline.length;
   const ok = Object.values(view.outlineMarks).filter(v => v === 'ok').length;
-  const cz = czState(b);
+  const cz = czState(b); const ct = clozeOf(b);
   const kwOk = Object.values(cz.marks).filter(v => v === 'ok').length;
-  const outline = { ok, total }, kw = { ok: kwOk, total: cz.built.total };
+  const outline = { ok, total }, kw = { ok: kwOk, total: ct.total };
+  // 오답노트 반영: 판정 안 한 빈칸은 오답노트에 넣지 않음(점수만 틀림 처리)
+  for (const [i, v] of Object.entries(cz.marks)) noteKw(b.id, i, v);
+  b.outline.forEach((o, i) => { if (view.outlineMarks[i]) noteOl(b.id, i, view.outlineMarks[i]); });
   const res = applyResult(b, view.mode, outline, kw);
   view.done = { mode: view.mode, outline, kw, res };
+  if (state.sessions[b.id]) state.sessions[b.id].finished = true;
+  saveState();
   render(); window.scrollTo(0, 0);
+}
+
+/* ---------- 오답 모아 풀기 ---------- */
+function startDrill(ids) {
+  const queue = [];
+  for (const id of ids) {
+    const w = state.wrong[id]; if (!w || !byId[id]) continue;
+    for (const i of Object.keys(w.kw).map(Number).sort((a, b) => a - b)) if (clozeOf(byId[id]).texts[i]) queue.push({ id, i });
+  }
+  if (!queue.length) return toast('풀 오답이 없습니다');
+  pushView({ name: 'drill', queue, pos: 0, shown: false, res: {} });
+}
+function renderDrill() {
+  const v = view; const total = v.queue.length;
+  let body;
+  if (v.pos >= total) {
+    const ok = Object.values(v.res).filter(x => x === 'ok').length;
+    body = `<div class="result"><div class="big">오답 ${total}개 풀기 끝</div>
+      <div class="row"><span>이번에 앎 → 오답노트에서 뺌</span><b>${ok}</b></div>
+      <div class="row"><span>아직 모름 → 남김</span><b>${total - ok}</b></div></div>`;
+  } else {
+    const { id, i } = v.queue[v.pos]; const b = byId[id]; const cz = clozeOf(b);
+    const it = cz.items[cz.where[i]];
+    const fake = { marks: {}, shown: {}, cur: i };
+    const allParts = it.t === 'line' ? it.label.concat(it.parts) : it.first.concat(...it.cells.map(c => c.parts));
+    allParts.forEach(p => { if (p.blank !== undefined && p.blank !== i) fake.marks[p.blank] = 'plainv'; });
+    if (v.shown) fake.shown[i] = true;
+    let line = '';
+    if (it.t === 'line') line = `<div class="cz-line">${it.label.length ? `<span class="lab">${it.num ? it.num + ' ' : ''}${partsHtml(it.label, fake)}</span>` : ''}${partsHtml(it.parts, fake)}</div>`;
+    else line = `<div class="cz-row"><div class="rh">${partsHtml(it.first, fake)}</div>${it.cells.map(c => `<span class="cell"><span class="ch">${esc(c.h)}</span> ${partsHtml(c.parts, fake)}</span>`).join('')}</div>`;
+    const miss = (state.wrong[id] && state.wrong[id].kw[i]) ? state.wrong[id].kw[i].n : 1;
+    body = `<div class="czbar"><div class="cz-count">${v.pos + 1} / ${total}</div><div class="bar"><i style="width:${v.pos / total * 100}%"></i></div></div>
+      <div class="dcard"><div class="dmeta"><b>${esc(id)}</b> ${esc(b.title)} <span class="r">모름 ${miss}회</span></div>
+      <div class="dctx">${esc(it.h1 || '')}${it.h2 ? ' › ' + esc(it.h2) : ''}</div>${line}</div>
+      <button class="textbtn" data-open="${id}" data-tabgo="answer">이 블록 모범답안 열기</button>`;
+  }
+  app.innerHTML = `<header class="top"><div class="wrap"><button class="iconbtn" data-act="home" aria-label="뒤로">${icon('back')}</button><h1>오답 핵심어<small>여러 블록 모아 풀기</small></h1></div></header>
+    <main class="wrap pad-bottom">${body}</main>
+    <div class="actionbar"><div class="wrap">${v.pos >= total ? '<button class="go" data-act="home">돌아가기</button>' : v.shown ? '<button class="ngb" data-dv="ng">모름</button><button class="okb" data-dv="ok">앎</button>' : '<button class="go" data-act="drillShow">정답 보기</button>'}</div></div>`;
+}
+
+/* ---------- 실전 답안 연습 ---------- */
+let timerId = null, wakeLock = null;
+function stopTimer() {
+  if (timerId) { clearInterval(timerId); timerId = null; }
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+}
+async function keepAwake() { try { if ('wakeLock' in navigator && !wakeLock) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {} }
+function startExam(id) {
+  const b = byId[id];
+  pushView({ name: 'exam', id, phase: 'write', limit: EXAM_MIN[b.kind] * 60, acc: 0, runAt: Date.now(), ol: {}, kw: {} });
+}
+function examElapsed() { return view.acc + (view.runAt ? (Date.now() - view.runAt) / 1000 : 0); }
+function renderExam() {
+  const v = view; const b = byId[v.id];
+  stopTimer();
+  let body = '', bar = '';
+  if (v.phase === 'write') {
+    body = `${qbox(b, b.answerMeta ? '분량 기준 · ' + esc(b.answerMeta) : '')}
+      <div class="timer ${examElapsed() > v.limit ? 'over' : ''}"><span id="tleft">${clock(v.limit - examElapsed())}</span><small>${b.kind} 문항 ${EXAM_MIN[b.kind]}분 기준 · ${v.runAt ? '진행 중' : '멈춤'}</small></div>
+      <div class="guide">종이나 굿노트에 답안을 씁니다. 앱 화면은 보지 않아도 됩니다. 다 쓰면 「다 썼음 · 채점」.</div>`;
+    bar = `<button class="ghost" data-act="examPause">${v.runAt ? '멈춤' : '계속'}</button><button class="go" data-act="examCheck">다 썼음 · 채점</button>`;
+  } else if (v.phase === 'check') {
+    const ol = b.outline.map((o, i) => `<div class="oline l${o.level}"><span class="txt">${esc(o.text)}</span><span class="mark"><button class="ok ${v.ol[i] === 'ok' ? 'on' : ''}" data-eol="${i}" data-v="ok">○</button><button class="ng ${v.ol[i] === 'ng' ? 'on' : ''}" data-eol="${i}" data-v="ng">×</button></span></div>`).join('');
+    const kw = b.keywords.map((t, i) => `<button class="kwchip ${v.kw[i] ? 'on' : ''}" data-ekw="${i}">${esc(plain(t))}</button>`).join('');
+    body = `<div class="timer small"><span>${clock(v.sec)}</span><small>사용 시간 (기준 ${EXAM_MIN[b.kind]}분${v.sec > v.limit ? ` · ${Math.ceil((v.sec - v.limit) / 60)}분 초과` : ''})</small></div>
+      <div class="section-h">① 목차 — 내 답안에 있으면 ○</div>${ol}
+      <div class="section-h">② 핵심어 — 답안에 쓴 것을 누르세요 <span class="r" id="kwcount">${Object.values(v.kw).filter(Boolean).length}/${b.keywords.length}</span></div>
+      <div class="kwwrap">${kw}</div>
+      <button class="textbtn" data-act="examAns">모범답안 펼쳐 대조하기</button>
+      ${v.showAns ? answerHtml(b, 'all') : ''}`;
+    bar = `<button class="go" data-act="examSave">채점 저장</button>`;
+  } else {
+    const e = v.saved; const pc = x => x.total ? Math.round(x.ok / x.total * 100) : 0;
+    const miss = b.keywords.filter((t, i) => !v.kw[i]).map(plain);
+    body = `<div class="result"><div class="big">실전 연습 기록</div>
+      <div class="row"><span>사용 시간</span><b>${clock(e.sec)} / ${EXAM_MIN[b.kind]}:00</b></div>
+      <div class="row"><span>목차</span><b>${e.outline.ok}/${e.outline.total} (${pc(e.outline)}%)</b></div>
+      <div class="row"><span>핵심어</span><b>${e.kw.ok}/${e.kw.total} (${pc(e.kw)}%)</b></div>
+      <p class="small">실전 연습은 복습 일정을 바꾸지 않습니다.</p></div>
+      ${miss.length ? `<div class="section-h">답안에 빠진 핵심어 ${miss.length}</div><div class="wl">${miss.map(t => `<span class="tagx ng">${esc(t)}</span>`).join('')}</div>` : ''}`;
+    bar = `<button class="ghost" data-act="home">닫기</button><button class="go" data-act="examRand" data-kind="${b.kind}">${b.kind} 한 문제 더</button>`;
+  }
+  app.innerHTML = `<header class="top"><div class="wrap"><button class="iconbtn" data-act="home" aria-label="뒤로">${icon('back')}</button><h1>${esc(b.id)} · 실전<small>${esc(b.title)}</small></h1></div></header>
+    <main class="wrap pad-bottom">${body}</main><div class="actionbar"><div class="wrap">${bar}</div></div>`;
+  if (v.phase === 'write' && v.runAt) {
+    keepAwake();
+    timerId = setInterval(() => {
+      const el = document.getElementById('tleft'); if (!el) return stopTimer();
+      const left = v.limit - examElapsed(); el.textContent = clock(left);
+      el.parentElement.classList.toggle('over', left < 0);
+    }, 500);
+  }
 }
 
 /* ---------- 이벤트 ---------- */
 function toast(msg) {
+  document.querySelectorAll('.toast').forEach(t => t.remove());
   const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t);
   setTimeout(() => t.remove(), 2200);
 }
+function keepScroll(fn) { const y = window.scrollY; fn(); window.scrollTo(0, y); }
 app.addEventListener('click', e => {
-  const el = e.target.closest('[data-open],[data-hometab],[data-filter],[data-tab],[data-act],[data-om],[data-blank],[data-czv]');
+  const el = e.target.closest('[data-open],[data-hometab],[data-filter],[data-tab],[data-act],[data-om],[data-blank],[data-czv],[data-dv],[data-drill],[data-set],[data-ans],[data-jump],[data-eol],[data-ekw],[data-exam]');
   if (!el) return;
   const d = el.dataset;
-  if (d.open) return openBlock(d.open);
-  if (d.hometab) { view = { name: 'home', tab: d.hometab }; return render(); }
+  if (d.open) { if (view.name !== 'home') leaveStudy(); return openBlock(d.open, d.tabgo ? { tab: d.tabgo } : {}); }
+  if (d.hometab) { view = { name: 'home', tab: d.hometab, filter: view.filter, q: view.q }; render(); return window.scrollTo(0, 0); }
   if (d.filter) { view.filter = d.filter; return render(); }
+  if (d.set) { state.settings[d.set] = d.v; saveState(); return keepScroll(render); }
+  if (d.drill) return startDrill([d.drill]);
+  if (d.exam) return startExam(d.exam);
   if (d.tab) { if (view.tab === 'outline') saveDraft(); view.tab = d.tab; render(); return window.scrollTo(0, 0); }
-  if (d.om !== undefined) { view.outlineMarks[d.om] = d.v; const y = window.scrollY; render(); return window.scrollTo(0, y); }
+  if (d.ans) { view.ansMode = d.ans; return keepScroll(render); }
+  if (d.jump !== undefined) { const t = document.getElementById('sec' + d.jump); if (t) window.scrollTo({ top: window.scrollY + t.getBoundingClientRect().top - 130, behavior: 'smooth' }); return; }
+  if (d.om !== undefined) { view.outlineMarks[d.om] = d.v; return keepScroll(render); }
+  if (d.eol !== undefined) { view.ol[d.eol] = d.v; return keepScroll(render); }
+  if (d.ekw !== undefined) { view.kw[d.ekw] = !view.kw[d.ekw]; el.classList.toggle('on'); const r = document.getElementById('kwcount'); if (r) r.textContent = `${Object.values(view.kw).filter(Boolean).length}/${byId[view.id].keywords.length}`; return; }
   if (d.blank !== undefined) {
+    if (view.name === 'drill') { if (!view.shown) { view.shown = true; render(); } return; }
+    if (view.name !== 'block') return;
     const i = +d.blank; const cz = view.cz;
-    if (cz.marks[i]) { cz.marks[i] = cz.marks[i] === 'ok' ? 'ng' : 'ok'; }
-    else if (cz.cur === i) { cz.shown[i] = true; }
-    else { cz.cur = i; }
-    const y = window.scrollY; render(); return window.scrollTo(0, y);
+    if (cz.marks[i]) cz.marks[i] = cz.marks[i] === 'ok' ? 'ng' : 'ok';
+    else if (cz.cur === i) cz.shown[i] = true;
+    else cz.cur = i;
+    return keepScroll(render);
   }
   if (d.czv) {
     const cz = view.cz; if (cz.cur < 0) return;
     cz.marks[cz.cur] = d.czv; czAdvance();
-    const y = window.scrollY; render(); window.scrollTo(0, y); return scrollToCur(true);
+    keepScroll(render); return scrollToCur(true);
+  }
+  if (d.dv) {
+    const { id, i } = view.queue[view.pos];
+    view.res[view.pos] = d.dv; noteKw(id, i, d.dv); saveState();
+    view.pos++; view.shown = false; render(); return window.scrollTo(0, 0);
   }
   switch (d.act) {
-    case 'home': history.back(); setTimeout(() => { if (view.name !== 'home') { view = { name: 'home', tab: 'today' }; render(); } }, 60); break;
+    case 'home': goHome(); break;
+    case 'onboarded': state.onboarded = true; saveState(); render(); break;
+    case 'showOnboard': state.onboarded = false; saveState(); view = { name: 'home', tab: 'today' }; render(); window.scrollTo(0, 0); break;
     case 'reveal': el.classList.toggle('open'); break;
+    case 'hint': saveDraft(); view.hint = true; keepScroll(render); break;
     case 'showOutline': saveDraft(); view.outlineShown = true; autoMarkOutline(byId[view.id]); render(); window.scrollTo(0, 0); break;
     case 'retryOutline': view.outlineShown = false; view.outlineMarks = {}; render(); break;
-    case 'czShow': { const cz = view.cz; cz.shown[cz.cur] = true; const y = window.scrollY; render(); window.scrollTo(0, y); break; }
+    case 'olAll': byId[view.id].outline.forEach((o, i) => { if (!view.outlineMarks[i]) view.outlineMarks[i] = 'ok'; }); keepScroll(render); break;
+    case 'czShow': { const cz = view.cz; cz.shown[cz.cur] = true; keepScroll(render); break; }
     case 'czWrong': {
       const cz = view.cz; cz.redo = new Set(Object.keys(cz.marks).filter(k => cz.marks[k] === 'ng').map(Number));
       cz.redo.forEach(i => { delete cz.marks[i]; delete cz.shown[i]; });
       view.czOnlyWrong = true; cz.cur = Math.min(...cz.redo); render(); scrollToCur(true); break;
     }
     case 'finish': finish(byId[view.id]); break;
+    case 'openNext': leaveStudy(); history.back(); setTimeout(() => openBlock(d.id), 80); break;
+    case 'bookmark': { const id = view.id; if (state.bookmarks[id]) delete state.bookmarks[id]; else state.bookmarks[id] = true; saveState(); toast(state.bookmarks[id] ? '북마크에 넣었습니다' : '북마크에서 뺐습니다'); keepScroll(render); break; }
     case 'zoom': el.classList.toggle('big'); break;
+    case 'drillAll': startDrill(Object.keys(state.wrong).sort((a, b) => (byId[a] ? byId[a].plan.seq : 999) - (byId[b] ? byId[b].plan.seq : 999))); break;
+    case 'drillShow': view.shown = true; render(); break;
+    case 'examThis': { const id = view.id; leaveStudy(); view = { name: 'home', tab: homeTab }; startExam(id); break; }
+    case 'examRand': {
+      const kind = d.kind; let pool = DATA.blocks.filter(b => b.kind === kind && isLearned(b.id));
+      if (!pool.length) pool = DATA.blocks.filter(b => b.kind === kind);
+      const recent = new Set(state.exams.slice(-5).map(x => x.id));
+      const fresh = pool.filter(b => !recent.has(b.id)); if (fresh.length) pool = fresh;
+      const b = pool[Math.floor(Math.random() * pool.length)];
+      if (view.name === 'exam') { view = { name: 'home', tab: homeTab }; history.replaceState({ inner: 1 }, ''); go({ name: 'exam', id: b.id, phase: 'write', limit: EXAM_MIN[b.kind] * 60, acc: 0, runAt: Date.now(), ol: {}, kw: {} }); }
+      else startExam(b.id);
+      break;
+    }
+    case 'examPause': if (view.runAt) { view.acc += (Date.now() - view.runAt) / 1000; view.runAt = 0; } else view.runAt = Date.now(); render(); break;
+    case 'examCheck': view.sec = Math.round(examElapsed()); view.acc = view.sec; view.runAt = 0; view.phase = 'check'; render(); window.scrollTo(0, 0); break;
+    case 'examAns': view.showAns = !view.showAns; keepScroll(render); break;
+    case 'examSave': {
+      const b = byId[view.id];
+      const e = { id: b.id, date: todayStr(), at: Date.now(), sec: view.sec, outline: { ok: Object.values(view.ol).filter(x => x === 'ok').length, total: b.outline.length }, kw: { ok: Object.values(view.kw).filter(Boolean).length, total: b.keywords.length } };
+      state.exams.push(e); saveState(); view.saved = e; view.phase = 'done'; render(); window.scrollTo(0, 0); break;
+    }
     case 'export': doExport(); break;
     case 'import': document.getElementById('importFile').click(); break;
     case 'reset':
-      if (confirm('모든 공부 기록을 지울까요? 되돌릴 수 없습니다.')) { state = { version: 1, progress: {}, lastBackup: null, created: todayStr() }; saveState(); render(); }
+      if (confirm('모든 공부 기록을 지울까요? 되돌릴 수 없습니다.')) { const s = state.settings; state = blankState(); state.settings = s; state.onboarded = true; saveState(); render(); }
       break;
   }
 });
@@ -537,16 +1005,26 @@ app.addEventListener('change', async e => {
   } catch (err) { toast('가져오기 실패: ' + err.message); }
   e.target.value = '';
 });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { if (view.name === 'block' && !view.done) saveSession(); saveState(); } });
 
 /* ---------- 시작 ---------- */
 (async function init() {
+  applySettings();
   try {
-    const r = await fetch('data/blocks.json', { cache: 'no-cache' });
+    const r = await fetch('data/blocks.json');
     DATA = await r.json();
   } catch (e) {
     app.innerHTML = '<p class="loading">자료를 불러오지 못했습니다. 처음 한 번은 인터넷이 연결된 상태로 여세요.</p>'; return;
   }
-  DATA.blocks.forEach(b => { byId[b.id] = b; });
+  for (const b of DATA.blocks) {
+    byId[b.id] = b;
+    SEARCH[b.id] = [b.id, b.title, b.question, b.keywords.map(plain).join(' '), b.outline.map(o => o.text).join(' '),
+      b.body.map(n => plain((n.label || '') + ' ' + (n.text ? (Array.isArray(n.text) ? n.text.join(' ') : n.text) : '') + ' ' + (n.rows ? n.rows.flat().join(' ') : ''))).join(' ')].join(' ').replace(/\s+/g, ' ').toLowerCase();
+    SNIP[b.id] = (b.question + ' ' + b.body.map(n => plain((n.label || '') + ' ' + (typeof n.text === 'string' ? n.text : '') + ' ' + (n.rows ? n.rows.flat().join(' ') : ''))).join(' ')).replace(/\s+/g, ' ').toLowerCase();
+    const d = b.plan.date;
+    if (!SLOTS.length || SLOTS[SLOTS.length - 1].date !== d) SLOTS.push({ date: d, ids: [] });
+    SLOTS[SLOTS.length - 1].ids.push(b.id);
+  }
   history.replaceState({}, '');
   render();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
