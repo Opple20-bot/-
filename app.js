@@ -358,6 +358,7 @@ function homeToday(today) {
   const doneT = nn.doneToday.length + reviewedToday(today).filter(b => prog(b.id).learnedOn !== today).length;
   const totalT = doneT + q.length;
   const lg = state.log[today] || { sec: 0 };
+  const allDone = DATA.blocks.filter(b => isLearned(b.id)).length;
   let h = '';
 
   h += `<section class="hero">
@@ -365,6 +366,7 @@ function homeToday(today) {
     <div class="hero-main"><b>${doneT}</b><span>/ ${totalT} 블록</span></div>
     <div class="bar big"><i style="width:${totalT ? doneT / totalT * 100 : 100}%"></i></div>
     <div class="hero-sub">${q.length ? `남은 블록 ${q.length}개 · 새로 ${newIds.length} · 복습 ${rv.length}` : '오늘 할 일을 모두 끝냈습니다'}</div>
+    <div class="hero-foot"><span>전체 진도 <b>${allDone}</b>/${DATA.blocks.length}</span><span class="minibar"><i style="width:${allDone / DATA.blocks.length * 100}%"></i></span><span>이번 주 <b>${weekDone}</b>/${weekBlocks.length}</span></div>
   </section>`;
 
   // 이어서 하기
@@ -522,7 +524,7 @@ function homeExam() {
   else h += '<div class="list">' + ex.map(e => {
     const b = byId[e.id]; if (!b) return '';
     const pc = x => x.total ? Math.round(x.ok / x.total * 100) : 0;
-    return `<button class="item" data-exam="${e.id}"><span class="id">${esc(e.id)}</span><span class="t">${esc(b.title)}<small>${fmt(e.date)} · ${clock(e.sec)} 사용 · 목차 ${pc(e.outline)}% · 핵심어 ${pc(e.kw)}%</small></span></button>`;
+    return `<button class="item" data-exam="${e.id}"><span class="id">${esc(e.id)}</span><span class="t">${esc(b.title)}<small>${e.variant ? '실전형 · ' : ''}${fmt(e.date)} · ${clock(e.sec)} 사용 · 목차 ${pc(e.outline)}% · 핵심어 ${pc(e.kw)}%</small></span></button>`;
   }).join('') + '</div>';
   return h;
 }
@@ -714,22 +716,71 @@ function renderBlock() {
 function qbox(b, sub) {
   return `<div class="qbox"><div class="lab">문제</div><div class="q">${esc(b.question)}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
 }
-function hooksOf(b) { return b.story.steps.filter(s => s.hook).map(s => ({ part: s.part, hook: s.hook })); }
+const realHook = h => !!h && !/표 없음/.test(h);
+const hookText = h => h.replace(/^(외우는\s*)?고리\s*/, '');
+function hooksOf(b) { return b.story.steps.filter(s => realHook(s.hook)).map(s => ({ part: s.part, hook: s.hook })); }
+/* 답안 분량: 「약 67행 · 3.0면 | 개요 22 : 주요내용 63 : 결론 15」 → 막대 */
+function metaBar(b) {
+  const m = /약\s*(\d+)행\s*·\s*([\d.]+)면\s*\|\s*(.+)$/.exec(b.answerMeta || '');
+  if (!m) return b.answerMeta ? `<p class="small">분량 기준 · ${esc(b.answerMeta)}</p>` : '';
+  const parts = m[3].split(':').map(x => /(\S+)\s+(\d+)/.exec(x.trim())).filter(Boolean).map(x => ({ n: x[1], v: +x[2] }));
+  const tot = parts.reduce((a, x) => a + x.v, 0) || 1;
+  return `<div class="metabar"><div class="mh"><span>답안 분량 기준</span><b>${esc(m[2])}면 · 약 ${esc(m[1])}행</b></div>
+    <div class="mbar">${parts.map((x, i) => `<i class="s${i}" style="flex:${x.v}"></i>`).join('')}</div>
+    <div class="mleg">${parts.map((x, i) => `<span><i class="s${i}"></i>${esc(x.n)} ${Math.round(x.v / tot * 100)}%</span>`).join('')}</div></div>`;
+}
+/* 상위 · 하위 블록 연결(통합본의 「상위 논술」 표시 기준) */
+function parentOf(b) { const id = (b.parent || '').split(/\s/)[0]; return byId[id] && id !== b.id ? id : ''; }
+function relBox(b) {
+  const pid = parentOf(b);
+  const kids = DATA.blocks.filter(x => parentOf(x) === b.id);
+  if (!pid && !kids.length) return '';
+  const row = (id, sub) => `<button class="relrow" data-open="${id}"><span class="id">${esc(id)}</span><span class="t">${esc(byId[id].title)}${sub ? `<small>${esc(sub)}</small>` : ''}</span><span class="rt">${statusChip(byId[id], todayStr())}</span></button>`;
+  return `<div class="section-h">연결된 블록</div><div class="list">
+    ${pid ? row(pid, '상위 논술 · 이 블록은 ' + b.parent.slice(pid.length).trim()) : ''}
+    ${kids.map(x => row(x.id, '하위 용어 · ' + x.parent.slice(b.id.length).trim())).join('')}</div>`;
+}
+/* 결론 4줄 떠올리기 */
+function conclRecall(b) {
+  if (!b.conclusion.length) return '';
+  return `<div class="section-h">결론 ${b.conclusion.length}줄 떠올리기 <span class="r">눌러서 확인</span></div>
+    ${b.conclusion.map(c => `<button class="reveal concl" data-act="reveal"><div><b>${esc(c.label)}</b></div><div class="hint">무엇을 쓸지 떠올린 뒤 누르기</div><div class="a">${rich(c.text)}</div></button>`).join('')}`;
+}
+/* 한 장 요약: 목차 + 외우는 고리 + 결론 + TIP + 핵심어 */
+function summaryHtml(b) {
+  const cz = clozeOf(b);
+  const bySec = []; let cur = null;
+  cz.items.forEach((it, i) => { if (it.t === 'h1') { cur = { h: it.text, kw: [] }; bySec.push(cur); } });
+  cz.texts.forEach((t, k) => {
+    const it = cz.items[cz.where[k]];
+    const sec = bySec.find(x => x.h === (it && it.h1)) || bySec[bySec.length - 1];
+    if (sec && !sec.kw.includes(t)) sec.kw.push(t);
+  });
+  const hk = hooksOf(b);
+  return `<div class="summary">
+    <div class="sumcard"><div class="lab">목차</div>${b.outline.map(o => `<div class="so l${o.level}">${esc(o.text)}</div>`).join('')}</div>
+    ${hk.length ? `<div class="sumcard"><div class="lab">외우는 고리</div>${hk.map(x => `<div class="sh"><small>${esc(x.part)}</small>${esc(hookText(x.hook))}</div>`).join('')}</div>` : ''}
+    ${bySec.filter(x => x.kw.length && !(b.conclusion.length && /결론/.test(x.h))).map(x => `<div class="sumcard"><div class="lab">핵심어 · ${esc(x.h.replace(/^\d+\.\s*/, ''))} <span class="r">${x.kw.length}</span></div><div class="kwlist">${x.kw.map(t => `<span>${esc(t)}</span>`).join('')}</div></div>`).join('')}
+    ${b.conclusion.length ? `<div class="sumcard"><div class="lab">결론</div>${b.conclusion.map(c => `<div class="sc"><b>${esc(c.label)}</b>${rich(c.text)}</div>`).join('')}</div>` : ''}
+    ${b.tips.length ? `<div class="note k-TIP"><span class="tg">TIP 헷갈림</span>${b.tips.map(esc).join('<br>')}</div>` : ''}
+  </div>`;
+}
 function renderStory(b) {
   const s = b.story;
   const steps = s.steps.map((st, i) => `
     <div class="sstep"><h3><span class="n">${'①②③④'[i]}</span>${esc(st.title)}<span class="part">${esc(st.part)}</span></h3>
-    ${st.hook ? `<div class="hook">${esc(st.hook)}</div>` : ''}
+    ${realHook(st.hook) ? `<div class="hook"><small>외우는 고리</small> ${esc(hookText(st.hook))}</div>` : ''}
     ${st.lines.some(l => l.startsWith('·')) ? '<ul>' + st.lines.map(l => `<li>${esc(l.replace(/^·\s*/, ''))}</li>`).join('') + '</ul>' : st.lines.map(l => `<p>${esc(l)}</p>`).join('')}</div>`).join('');
   return `<div class="story">
-    ${qbox(b, [b.parent ? '상위 논술 ' + esc(b.parent) : '', b.basis ? '출제 근거 · ' + esc(b.basis) : ''].filter(Boolean).join('<br>'))}
+    ${qbox(b, b.basis ? '출제 근거 · ' + esc(b.basis) : '')}
     <div class="core"><span>한 줄 핵심</span>${esc(s.core)}</div>
     <div class="analogy"><span>비유</span>${esc(s.analogy)}</div>
     ${steps}
     ${b.tips.length ? `<div class="note k-TIP"><span class="tg">TIP 헷갈림</span>${b.tips.map(esc).join('<br>')}</div>` : ''}
     <h3 class="qh">확인 질문</h3>
     <button class="reveal" data-act="reveal"><div>${esc(s.quiz.q)}</div><div class="hint">눌러서 답 보기</div><div class="a">${esc(s.quiz.a)}</div></button>
-    <p class="small">이해용 해설 — 답안 아님(공부 순서판 원문)</p></div>`;
+    <p class="small">이해용 해설 — 답안 아님(공부 순서판 원문)</p>
+    ${relBox(b)}</div>`;
 }
 function renderOutline(b) {
   if (!view.outlineShown) {
@@ -737,8 +788,8 @@ function renderOutline(b) {
     return `${qbox(b)}
       <div class="guide">책을 덮었다고 생각하고, 문제만 보고 <b>목차(소제목)</b>를 적어 보세요. 몰라도 적습니다. 다 적으면 아래 「정답 대조」.</div>
       <textarea id="outlineInput" placeholder="예) 1. 개요&#10;1) …&#10;2) …&#10;2. 주요내용&#10;…">${esc(view.outlineDraft)}</textarea>
-      ${hk.length ? (view.hint ? `<div class="hintbox"><span>외우는 고리</span>${hk.map(x => `<div><small>${esc(x.part)}</small> ${esc(x.hook.replace(/^외우는 고리\s*/, ''))}</div>`).join('')}</div>` : `<button class="textbtn" data-act="hint">막히면 힌트: 외우는 고리 보기</button>`) : ''}
-      ${b.answerMeta ? `<p class="small">분량 기준 · ${esc(b.answerMeta)}</p>` : ''}`;
+      ${hk.length ? (view.hint ? `<div class="hintbox"><span>외우는 고리</span>${hk.map(x => `<div><small>${esc(x.part)}</small> ${esc(hookText(x.hook))}</div>`).join('')}</div>` : `<button class="textbtn" data-act="hint">막히면 힌트: 외우는 고리 보기</button>`) : ''}
+      ${metaBar(b)}`;
   }
   const rows = b.outline.map((o, i) => {
     const m = view.outlineMarks[i];
@@ -749,7 +800,8 @@ function renderOutline(b) {
   return `<div class="guide">소제목마다 ○(맞음) · ×(틀림). 미리 ○가 된 것은 내가 쓴 글과 낱말이 겹친 항목이니 확인만 하세요. <b>${marked}/${b.outline.length}</b></div>
     ${view.outlineDraft.trim() ? `<details class="minebox"><summary>내가 적은 것 보기</summary><div class="mine">${esc(view.outlineDraft)}</div></details>` : ''}
     ${rows}
-    <button class="textbtn" data-act="olAll">남은 것 모두 ○</button>`;
+    <button class="textbtn" data-act="olAll">남은 것 모두 ○</button>
+    ${conclRecall(b)}`;
 }
 function autoMarkOutline(b) {
   const mine = view.outlineDraft.replace(/\s+/g, '');
@@ -838,11 +890,13 @@ function renderAnswer(b) {
   const h1s = b.body.filter(n => n.t === 'h1').map(n => n.text);
   const m = view.ansMode || 'all';
   let h = qbox(b, b.practical ? '실전형 · ' + esc(b.practical) : '');
-  h += `<div class="anstool"><div class="seg">${[['all', '전체'], ['hl', '형광 줄만']].map(([k, t]) => `<button data-ans="${k}" class="${m === k ? 'on' : ''}">${t}</button>`).join('')}</div>
-    <div class="jump">${h1s.map((t, i) => `<button data-jump="${i}">${esc(t.replace(/^\d+\.\s*/, ''))}</button>`).join('')}</div></div>`;
-  if (b.answerMeta) h += `<div class="answermeta">${esc(b.answerMeta)}</div>`;
+  h += `<div class="anstool"><div class="seg">${[['all', '전체'], ['hl', '형광 줄만'], ['sum', '한 장 요약']].map(([k, t]) => `<button data-ans="${k}" class="${m === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+    ${m === 'sum' ? '' : `<div class="jump">${h1s.map((t, i) => `<button data-jump="${i}">${esc(t.replace(/^\d+\.\s*/, ''))}</button>`).join('')}</div>`}</div>`;
+  if (m === 'sum') { h += summaryHtml(b) + '<p class="small">시험 직전 · 자투리 복습용. 문구는 통합본 그대로입니다.</p>' + relBox(b); return h; }
+  h += metaBar(b);
   h += answerHtml(b, m);
   h += '<p class="small">형광 = 득점 핵심어(파란 바탕). 답안지에는 본문 줄만 씁니다 — 참고 · 풀이 · TIP 줄은 이해용.</p>';
+  h += relBox(b);
   return h;
 }
 
@@ -969,8 +1023,11 @@ function renderExam() {
   stopTimer();
   let body = '', bar = '';
   if (v.phase === 'write') {
-    body = `${qbox(b, b.answerMeta ? '분량 기준 · ' + esc(b.answerMeta) : '')}
+    const pq = v.practical && b.practical;
+    body = `${pq ? `<div class="qbox"><div class="lab">실전형 변형 문제</div><div class="q">${esc(b.practical)}</div><div class="sub">원래 문제 · ${esc(b.question)}</div></div>` : qbox(b)}
+      ${b.practical ? `<button class="textbtn" data-act="examVar">${pq ? '원래 문제로 바꾸기' : '실전형 변형 문제로 바꾸기'}</button>` : ''}
       <div class="timer ${examElapsed() > v.limit ? 'over' : ''}"><span id="tleft">${clock(v.limit - examElapsed())}</span><small>${b.kind} 문항 ${EXAM_MIN[b.kind]}분 기준 · ${v.runAt ? '진행 중' : '멈춤'}</small></div>
+      ${metaBar(b)}
       <div class="guide">종이나 굿노트에 답안을 씁니다. 앱 화면은 보지 않아도 됩니다. 다 쓰면 「다 썼음 · 채점」.</div>`;
     bar = `<button class="ghost" data-act="examPause">${v.runAt ? '멈춤' : '계속'}</button><button class="go" data-act="examCheck">다 썼음 · 채점</button>`;
   } else if (v.phase === 'check') {
@@ -1054,6 +1111,7 @@ app.addEventListener('click', e => {
     case 'showOnboard': state.onboarded = false; saveState(); view = { name: 'home', tab: 'today' }; render(); window.scrollTo(0, 0); break;
     case 'reveal': el.classList.toggle('open'); break;
     case 'hint': saveDraft(); view.hint = true; keepScroll(render); break;
+    case 'examVar': view.practical = !view.practical; keepScroll(render); break;
     case 'showOutline': saveDraft(); view.outlineShown = true; autoMarkOutline(byId[view.id]); render(); window.scrollTo(0, 0); break;
     case 'retryOutline': view.outlineShown = false; view.outlineMarks = {}; render(); break;
     case 'olAll': byId[view.id].outline.forEach((o, i) => { if (!view.outlineMarks[i]) view.outlineMarks[i] = 'ok'; }); keepScroll(render); break;
@@ -1085,7 +1143,7 @@ app.addEventListener('click', e => {
     case 'examAns': view.showAns = !view.showAns; keepScroll(render); break;
     case 'examSave': {
       const b = byId[view.id];
-      const e = { id: b.id, date: todayStr(), at: Date.now(), sec: view.sec, outline: { ok: Object.values(view.ol).filter(x => x === 'ok').length, total: b.outline.length }, kw: { ok: Object.values(view.kw).filter(Boolean).length, total: b.keywords.length } };
+      const e = { id: b.id, date: todayStr(), at: Date.now(), sec: view.sec, outline: { ok: Object.values(view.ol).filter(x => x === 'ok').length, total: b.outline.length }, kw: { ok: Object.values(view.kw).filter(Boolean).length, total: b.keywords.length }, ...(view.practical && b.practical ? { variant: 1 } : {}) };
       state.exams.push(e); saveState(); view.saved = e; view.phase = 'done'; render(); window.scrollTo(0, 0); break;
     }
     case 'export': doExport(); break;
