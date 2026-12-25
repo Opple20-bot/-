@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>개인비서</title>
+<meta name="claude:search" content="업무 일정, 프로젝트, 공부, 운동, 자산, 목표를 한 화면에 모아 보여 주는 개인비서 대시보드. 캘린더는 열 때마다 바로 읽고, 나머지는 매일 아침 자동으로 모은 자료로 채운다. 오늘, 주간, 월간, 프로젝트 네 화면이며 회색 바탕에 검정 큰 글자와 빨간 강조색을 쓴다. 아침 브리핑, 생활 관제판.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=Noto+Sans+KR:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#d5dbe0,#16191c);--pan:light-dark(#fff,#22272b);--ink:light-dark(#0d0f11,#f2f4f5);--mut:light-dark(#4b545c,#a9b3bb);--line:light-dark(#c3cad0,#363d43);--blk:light-dark(#0d0f11,#000);--red:light-dark(#d01f13,#ff6a5e);--fill:light-dark(#0d0f11,#f2f4f5)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}html{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Inter Tight","Noto Sans KR",system-ui,sans-serif;overflow-x:clip;word-break:keep-all;overflow-wrap:anywhere}
+header,main,footer{max-width:1240px;margin:auto;padding-inline:max(3vw,16px)}
+nav{display:flex;gap:4px;padding-block:14px;flex-wrap:wrap}
+nav a{color:var(--mut);text-decoration:none;font-weight:600;padding:10px 14px;min-height:44px}
+nav a[aria-current]{background:var(--blk);color:#fff}
+h1{font-size:clamp(30px,4.4vw,46px);line-height:1.15;margin:0;font-weight:600;letter-spacing:-.02em}
+h2{font-size:20px;margin:0 0 12px;font-weight:600}h3{font-size:16px;margin:0}
+p{margin:0 0 10px;max-width:68ch}.mut{color:var(--mut)}small,.s{font-size:14px}.red{color:var(--red)}
+.split{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:12px}
+.duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:12px}
+.lead{background:var(--blk);color:#fff;padding:clamp(20px,3vw,36px);display:flex;flex-direction:column;gap:18px}
+.lead .mut{color:#b4bdc4}.lead ol{margin:0;padding:0;list-style:none;display:grid;gap:14px}
+.lead li b{display:block;font-size:18px;line-height:1.4}.lead li span{color:#b4bdc4;font-size:15px}
+section.pan,.pan{background:var(--pan);padding:clamp(16px,2.2vw,26px)}
+.row{display:grid;grid-template-columns:104px minmax(0,1fr) auto;gap:6px 14px;padding:12px 0;border-top:1px solid var(--line);align-items:start}
+.row:first-of-type{border-top:0}.row time{font-weight:600;font-variant-numeric:tabular-nums}
+.row small{display:block;color:var(--mut);white-space:pre-line}
+.btns{display:flex;gap:6px}button{font:600 15px/1 inherit;font-family:inherit;min-height:44px;min-width:56px;border:1px solid var(--ink);background:none;color:var(--ink);cursor:pointer;padding:0 12px}
+button[aria-pressed=true]{background:var(--fill);color:var(--pan)}button:focus-visible,a:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+a{color:inherit;text-underline-offset:3px}
+.big{font-size:clamp(34px,5vw,56px);font-weight:600;line-height:1.05;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.bar{height:22px;background:var(--bg);display:flex;margin:6px 0 4px;overflow:hidden}.bar i{display:block;background:var(--fill)}.bar i.q{background:repeating-linear-gradient(135deg,var(--mut) 0 3px,transparent 3px 8px)}.bar i.n{background:var(--red)}
+.kv{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid var(--line)}.kv b{font-variant-numeric:tabular-nums;text-align:right}
+.goal{padding:12px 0;border-top:1px solid var(--line)}
+.note{border:1px solid var(--line);padding:10px 14px;margin-bottom:12px;background:var(--pan)}
+.text{white-space:pre-line;max-width:68ch}
+footer{padding-block:20px 40px;color:var(--mut);font-size:14px}
+[hidden]{display:none!important}
+@media(max-width:640px){.split,.duo{grid-template-columns:minmax(0,1fr)}.row{grid-template-columns:minmax(0,1fr)}nav a{padding:10px}}
+</style></head><body>
+<header><nav aria-label="화면"><a href="#today">오늘</a><a href="#week">주간</a><a href="#month">월간</a><a href="#projects">프로젝트</a></nav></header>
+<main><div id="msg" class="note" role="status">자료를 불러오는 중입니다.</div><div id="view"></div></main>
+<footer id="foot"></footer>
+<script src="core.js"></script>
+<script>{
+const C=Core,$=i=>document.getElementById(i),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const W=['일','월','화','수','목','금','토'],dl=k=>`${+k.slice(5,7)}월 ${+k.slice(8)}일(${W[C.from(k).getDay()]})`;
+const won=v=>{if(Math.abs(v)<5000)return'0원';const a=Math.abs(Math.round(v/1e4)),e=Math.floor(a/1e4),m=a%1e4;return(v<0?'-':'')+(e?e+'억 ':'')+(m||!e?m.toLocaleString('ko-KR')+'만':'')+'원'};
+const link=(u,t)=>/^https:\/\//.test(u||'')?`<a href="${esc(u)}">${esc(t)}</a>`:esc(t);
+let S={cfg:{},src:{},checks:{},briefs:{},weekly:{},monthly:{},nw:{},evs:[],cal:'wait',db:null,err:''};
+const today=()=>C.key(new Date()),tag=()=>(S.cfg.study||{}).tag||'기술사',logs=()=>S.src.logs||{};
+const studyLog=()=>logs().study||[],runLog=()=>logs().run||[];
+
+function plate(k,i,label){const s=C.status(i,S.checks,i.key==='run'?runLog():studyLog());
+ return `<div class="btns" role="group" aria-label="${esc(label)}">${[['y','했음'],['n','못 함']].map(([v,t])=>`<button data-d="${k}" data-k="${i.key}" data-v="${v}" aria-pressed="${s===v}">${t}</button>`).join('')}</div>`}
+function vToday(){const t=today(),keys=Object.keys(S.briefs).sort(),bk=keys.filter(k=>k<=t).pop(),b=S.briefs[bk],ev=C.on(S.evs,t),w=C.workout(S.cfg.run,t);
+ const rows=ev.map(e=>{const st=C.isStudy(e,tag());return `<div class="row"><time>${esc(e.time)}</time><div>${link(e.url,e.title)}<small>${esc(e.note.slice(0,260))}</small></div>${st?plate(t,C.studyItems([e],t,t,tag())[0],e.title):'<span></span>'}</div>`});
+ if(w)rows.push(`<div class="row"><time>운동</time><div>${esc(w.title)}<small>${w.week}주차 계획</small></div>${plate(t,{key:'run',day:t},w.title)}</div>`);
+ const y=C.add(t,-1),late=[...C.studyItems(S.evs,C.add(t,-6),y,tag()),...C.workouts(S.cfg.run,C.add(t,-6),y)].filter(i=>C.status(i,S.checks,i.key==='run'?runLog():studyLog())==='?').sort((a,b)=>b.day.localeCompare(a.day));
+ const soon=S.evs.filter(e=>e.day>t&&e.day<=C.add(t,14)&&!C.isStudy(e,tag()));
+ return `<div class="split"><div class="lead"><div><div class="mut">${dl(t)}</div><h1>${esc(b?b.headline:'오늘 일정부터 확인하세요')}</h1></div>
+ ${b?`${bk!==t?`<p class="mut">${dl(bk)} 브리핑입니다. 오늘 것은 아직 없습니다.</p>`:''}<ol>${(b.top||[]).map(x=>`<li><b>${esc(x.t)}</b><span>${esc(x.why)}</span></li>`).join('')}</ol>`:'<p class="mut">아침 브리핑이 만들어지면 이 자리에 우선순위 세 가지가 나옵니다.</p>'}</div>
+ <section class="pan"><h2>오늘 할 일</h2>${rows.join('')||`<p class="mut">${S.cal==='ok'?'캘린더에 등록된 일정이 없습니다.':'캘린더를 읽지 못했습니다.'}</p>`}
+ ${late.length?`<h2 style="margin-top:22px">확인이 필요한 기록</h2>${late.slice(0,6).map(i=>`<div class="row"><time>${dl(i.day)}</time><div>${esc(i.title)}</div>${plate(i.day,i,i.title)}</div>`).join('')}`:''}</section></div>
+ <div class="duo"><section class="pan"><h2>2주 안에 다가오는 일정</h2>${soon.map(e=>`<div class="row"><time>${dl(e.day)}</time><div>${link(e.url,e.title)}</div><span class="mut s">${C.diff(e.day,t)}일 뒤</span></div>`).join('')||'<p class="mut">공부를 뺀 일정이 없습니다.</p>'}</section>
+ <section class="pan"><h2>점검할 것</h2>${((b||{}).alerts||[]).map(a=>`<div class="row" style="grid-template-columns:minmax(0,1fr)"><div>${esc(a)}</div></div>`).join('')||'<p class="mut">경고가 없습니다.</p>'}</section></div>`}
+
+function meter(name,r,sub){const d=r.due||1;return `<div class="goal"><div class="kv" style="border:0;padding:0"><h3>${name}</h3><b>${r.lo===null?'지난 계획 없음':r.q===r.due?'기록 없음':r.lo===r.hi?r.lo+'%':r.lo+'~'+r.hi+'%'}</b></div><div class="bar"><i style="width:${r.y/d*100}%"></i><i class="q" style="width:${r.q/d*100}%"></i><i class="n" style="width:${r.n/d*100}%"></i></div><small class="mut">계획 ${r.plan} · 했음 ${r.y} · 못 함 ${r.n} · 기록 없음 ${r.q} · 남음 ${r.left}${sub||''}</small></div>`}
+function goals(){const t=today(),f=S.src.finance;return (S.cfg.goals||[]).map(g=>{
+ if(g.date){const n=C.diff(g.date,t);return `<div class="kv"><span>${esc(g.name)}</span><b>${n>=0?'D-'+n:'종료'}</b></div>`}
+ if(g.save&&f)return `<div class="kv"><span>${esc(g.name)}</span><b>${won(f.saved||0)} / ${won(g.save)}</b></div>`;return ''}).join('')}
+function vWeek(){const t=today(),m=C.monday(t),pm=C.add(m,-7),blk=(a,ti)=>{const b=C.add(a,6),work=S.evs.filter(e=>e.cal==='work'&&e.day<=b&&e.end>=a);
+ return `<section class="pan"><h2>${ti} <span class="mut s">${dl(a)} ~ ${dl(b)}</span></h2>${meter('기술사 공부',C.tally(C.studyItems(S.evs,a,b,tag()),S.checks,studyLog(),t))}${meter('러닝 · 근력',C.tally(C.workouts(S.cfg.run,a,b),S.checks,runLog(),t))}<div class="goal"><h3>업무 일정 ${work.length}건</h3>${work.map(e=>`<div>${esc(e.title)} <span class="mut s">${dl(e.day)}</span></div>`).join('')}</div></section>`};
+ const wk=Object.keys(S.weekly).sort().pop(),x=S.weekly[wk];
+ return `<div class="split"><section class="lead"><h1>${esc(x?x.headline:'이번 주는 진행 중입니다')}</h1>${x?`<div class="text">${esc(x.text)}</div><span class="mut s">${dl(wk)} 시작 주 분석</span>`:'<p class="mut">지난주 분석은 매주 월요일 아침에 올라옵니다.</p>'}</section><section class="pan"><h2>목표까지</h2>${goals()||'<p class="mut">등록된 목표가 없습니다.</p>'}</section></div><div class="duo">${blk(m,'이번 주')}${blk(pm,'지난주')}</div><p class="mut s" style="margin-top:12px">달성률은 범위로 씁니다. 왼쪽 값은 확인된 것만, 오른쪽 값은 기록 없는 날을 모두 했다고 볼 때입니다.</p>`}
+
+function vMonth(){const f=S.src.finance;if(!f)return '<section class="pan">자산 자료가 아직 없습니다.</section>';
+ const t=today(),r=C.finance(f,t.slice(0,7)),ks=Object.keys(S.nw).sort(),pre=ks.filter(k=>k<t.slice(0,7)+'-01').pop(),mk=Object.keys(S.monthly).sort().pop(),x=S.monthly[mk];
+ const bar=(n,v,c)=>`<div class="goal"><div class="kv" style="border:0;padding:0"><span>${n}</span><b>${won(v)}</b></div><div class="bar"><i class="${c||''}" style="width:${Math.max(0,v)/r.asset*100}%"></i></div></div>`;
+ return `<div class="split"><section class="lead"><div><div class="mut">순자산 · ${dl(f.asOf)} 기준</div><div class="big">${won(r.net)}</div></div><p>${pre?'지난달 말보다 '+won(r.net-S.nw[pre].net)+' 변했습니다.':'지난달 기록이 없어 증감은 다음 달부터 나옵니다.'}</p><p class="mut">집값 ${won(f.home)}은 가계부에 직접 넣은 ${esc(f.homeAsOf)} 값입니다. 5% 내리면 순자산은 ${won(f.home*.05)} 줄어듭니다.</p>${x?`<h2>${esc(x.headline)}</h2><div class="text">${esc(x.text)}</div>`:'<p class="mut">월간 보고서는 매달 1일 아침에 올라옵니다.</p>'}</section>
+ <section class="pan"><h2>자산과 부채</h2>${bar('집',f.home)}${bar('금융자산',r.fin)}${bar('주택담보대출',r.mort,'n')}${bar('신용대출',f.credit.bal,'n')}<small class="mut">자산 대비 부채 ${r.ltvAll}%</small></section></div>
+ <div class="duo"><section class="pan"><h2>한 달 현금흐름(예산 기준)</h2>${[['소득',r.income],['고정비 · 생활비',-r.spend],['대출 이자',-r.interest],['목적 통장 저축',-r.purpose],['주담대 원금 상환',-r.principal]].map(([n,v])=>`<div class="kv"><span>${n}</span><b>${won(v)}</b></div>`).join('')}<div class="kv"><b>남는 현금</b><b>${won(r.free)}</b></div></section>
+ <section class="pan"><h2>순자산이 느는 속도(예산 기준)</h2><div class="big">${won(r.netUp)}</div><p class="mut">남는 현금 ${won(r.free)} + 목적 저축 ${won(r.purpose)} + 원금 상환 ${won(r.principal)}. 투자 손익과 집값 변동은 뺐습니다.</p>${f.txCount?`<p>이번 달 지출 기록 ${f.txCount}건</p>`:'<p class="red"><b>실제 지출 기록이 0건입니다.</b> 위 금액은 예산이며, 카드 내역이 쌓이기 전에는 실제 저축액을 알 수 없습니다.</p>'}</section></div>`}
+
+function vProj(){const t=today();return `<h1 style="margin-bottom:18px">프로젝트</h1><div class="duo">${C.projects(S.cfg.projects,S.evs,S.src.files&&S.src.files.list,t).map(p=>`<section class="pan"><h2>${esc(p.name)}</h2><div class="kv"><span>다음 일정</span><b class="${p.gap?'red':''}">${p.next?esc(p.next.title)+' · '+dl(p.next.day):'등록된 일정 없음'}</b></div><div class="kv"><span>지난 일정</span><b>${p.last?esc(p.last.title)+' · '+p.since+'일 전':'없음'}</b></div><h3 style="margin-top:14px">최근 파일</h3>${p.files.map(f=>`<div class="s" style="padding:6px 0">${link(f.url,f.title)}</div>`).join('')||'<p class="mut s">연결된 파일이 없습니다.</p>'}</section>`).join('')}</div><p class="mut s" style="margin-top:12px">업무 캘린더 제목을 「[꼬리표] 내용」으로 쓰면 자동으로 이 화면에 묶입니다.</p>`}
+
+const V={today:vToday,week:vWeek,month:vMonth,projects:vProj};
+function draw(){const h=location.hash.slice(1),v=V[h]?h:'today';document.querySelectorAll('nav a').forEach(a=>a.getAttribute('href')==='#'+v?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
+ const act=document.activeElement,f=act&&act.dataset&&act.dataset.k?`button[data-d="${act.dataset.d}"][data-k="${act.dataset.k}"][data-v="${act.dataset.v}"]`:'';
+ $('view').innerHTML=V[v]();if(f)$('view').querySelector(f)?.focus();
+ const m=[];if(S.err)m.push(S.err);if(S.cal==='wait')m.push('캘린더를 읽는 중입니다.');if(S.cal==='bad')m.push('캘린더 연결을 확인해 주세요. 일정이 빠져 있을 수 있습니다.');
+ $('msg').textContent=m.join(' ');$('msg').hidden=!m.length;
+ const c=S.src.finance;$('foot').textContent=`캘린더는 열 때마다 바로 읽습니다. 나머지 자료를 모은 때: ${S.src.logs&&S.src.logs.at||'없음'}${c?' · 가계부 기준일 '+c.asOf:''}`}
+addEventListener('hashchange',()=>{draw();scrollTo(0,0)});
+$('view').addEventListener('click',async e=>{const b=e.target.closest('button[data-d]');if(!b)return;const{d,k,v}=b.dataset;if(!S.db){S.err='저장소에 연결되지 않아 기록하지 못했습니다.';return draw()}
+ const was=(S.checks[d]||{})[k]||null,nv=was===v?null:v;S.checks[d]={...S.checks[d],[k]:nv};S.err='';draw();
+ try{await S.db.doc('checks/'+d).set({...S.checks[d]})}catch{S.checks[d]={...S.checks[d],[k]:was};S.err='저장하지 못했습니다. 다시 눌러 주세요.';draw()}});
+async function cal(){const c=S.cfg.calendars;if(!c)return;let mcp=null;try{mcp=await claude.use('mcp')}catch{}if(!mcp){S.cal='bad';return draw()}
+ const t=today(),a=C.add(C.monday(t),-7)+'T00:00:00',z=C.add(t,60)+'T00:00:00';
+ const got=await Promise.allSettled(Object.entries(c).map(async([n,id])=>{let out=[],pt;do{const r=await mcp.callTool('Google Calendar','list_events',{calendarId:id,startTime:a,endTime:z,orderBy:'startTime',pageSize:250,...(pt?{pageToken:pt}:{})});let p=r.payload;if(typeof p==='string')p=JSON.parse(p);out.push(...(p.events||[]));pt=p.nextPageToken}while(pt);return C.events(out,n)}));
+ S.evs=got.flatMap(g=>g.status==='fulfilled'?g.value:[]).sort((x,y)=>(x.day+x.time).localeCompare(y.day+y.time));S.cal=got.every(g=>g.status==='fulfilled')?'ok':'bad';draw()}
+async function start(){draw();if(!window.claude){S.err='이 화면은 claude.ai에서 열어야 자료가 보입니다.';S.cal='';return draw()}
+ const db=await claude.use('db');if(!db){S.err='저장소에 연결하지 못했습니다.';S.cal='';return draw()}S.db=db;let asked=0;
+ const map={config:'cfg',src:'src',checks:'checks',briefs:'briefs',weekly:'weekly',monthly:'monthly',nw:'nw'};
+ for(const[c,k]of Object.entries(map))db.collection(c).onSnapshot(s=>{const o={};s.docs.forEach(d=>{const v=d.data();o[d.id]=k==='cfg'&&v.list?v.list:v});S[k]=o;if(k==='cfg'&&!asked&&o.calendars){asked=1;cal()}draw()},()=>{S.err='일부 자료를 읽지 못했습니다.';draw()})}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.cal==='ok')cal().catch(()=>{})});
+start().catch(()=>{S.err='시작하지 못했습니다. 새로 고쳐 주세요.';draw()});
+}</script></body></html>
