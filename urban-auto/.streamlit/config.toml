@@ -1,0 +1,9 @@
+[server]
+address = "127.0.0.1"
+[browser]
+gatherUsageStats = false
+[client]
+toolbarMode = "minimal"
+[theme]
+primaryColor = "#1F3A5F"
+headingFontSizes = ["1.9rem", "1.35rem", "1.15rem"]
