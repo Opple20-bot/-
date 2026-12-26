@@ -1,0 +1,5 @@
+plan-data/
+*.db
+.pytest_cache/
+.venv/
+!tests/fixtures/*.pdf

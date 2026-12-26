@@ -1,0 +1,10 @@
+requests>=2.32
+beautifulsoup4>=4.12
+lxml>=5
+pypdfium2>=4.30
+olefile>=0.47
+openpyxl>=3.1
+pydantic>=2.7
+Pillow>=10
+# AI 분석을 쓸 때만 필요
+anthropic>=2.25
