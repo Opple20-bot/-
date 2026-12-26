@@ -27,6 +27,9 @@ class T(unittest.TestCase):
     def test_todo_without_deadline(self):
         rows = s.build({'사업': '마스터플랜', '할일': [{'일': '면적표 통일', '기한': None}]}, D('2027-01-12'))[0]
         self.assertEqual(rows[0]['상태'], '기한 없음')
+    def test_past_event_leaves_only_follow_up(self):
+        now = s.build({'사업': '정비계획', '날짜': {'도시계획위원회 심의': '2026-12-22'}}, D('2026-12-26'))[1]
+        self.assertEqual([(r['날짜'], r['상태']) for r in now], [(D('2026-12-23'), '지남'), (D('2026-12-30'), '이번 주')])
     def test_kind(self):
         self.assertEqual(s.kind('주민설명회', '마스터플랜'), '설명회'); self.assertEqual(s.kind('주간회의', '마스터플랜'), '회의')
     def test_numbers(self):

@@ -86,10 +86,11 @@ def build(p, today):
     for r in rows:
         key = f"{r['상위']}:{r['일']}" if r['상위'] else r['일']
         fin = r['일'] in done or key in done
-        r['상태'] = ('완료' if fin else '기한 없음' if not r['날짜'] else '기준' if r['구분'] == '법정' else '지남' if r['날짜'] < today
+        over = r['구분'] in ('준비', '확정 일정') and dates.get(r['상위'], today) < today      # 행사가 끝났으면 준비도 끝난 것으로 본다
+        r['상태'] = ('완료' if fin else '종료' if over else '기한 없음' if not r['날짜'] else '기준' if r['구분'] == '법정' else '지남' if r['날짜'] < today
                     else '이번 주' if r['날짜'] <= today + dt.timedelta(7) else '예정')
     rows.sort(key=lambda r: (r['날짜'] or dt.date.max, r['구분'] != '확정 일정'))
-    now = [r for r in rows if r['상태'] in ('지남', '이번 주') and not (r['상태'] == '지남' and r['구분'] == '확정 일정')]
+    now = [r for r in rows if r['상태'] in ('지남', '이번 주')]
     return rows, now, missing, warn
 
 
@@ -150,7 +151,7 @@ def ics(p, rows, path):
     esc = lambda t: t.replace('\\', '\\\\').replace(',', '\\,').replace(';', '\\;')
     out = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//yongyeok//KO']
     for i, r in enumerate(rows):
-        if not r['날짜'] or r['상태'] in ('완료', '지남', '기준'):
+        if not r['날짜'] or r['상태'] in ('완료', '종료', '지남', '기준'):
             continue
         text = f"[{p['꼬리표']}] {r['일']}" + ('' if r['구분'] == '확정 일정' else f" ({r['상위']})" if r['상위'] else '')
         out += ['BEGIN:VEVENT', f'UID:{p["꼬리표"]}-{i}-{r["날짜"]:%Y%m%d}@yongyeok', f'DTSTAMP:{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%SZ}',
